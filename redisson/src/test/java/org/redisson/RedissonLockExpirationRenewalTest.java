@@ -7,9 +7,12 @@ import org.redisson.api.RLock;
 import org.redisson.api.RMap;
 import org.redisson.api.RReadWriteLock;
 import org.redisson.api.RedissonClient;
+import org.redisson.api.redisnode.RedisNode;
+import org.redisson.api.redisnode.RedisNodes;
 import org.redisson.config.Config;
 import org.testcontainers.containers.GenericContainer;
 
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -152,6 +155,40 @@ public class RedissonLockExpirationRenewalTest extends RedisDockerTest {
 
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    public void testRenewalTimeoutsDontAccumulate() throws InterruptedException {
+        RLock lock = redisson.getLock(LOCK_KEY);
+        // every unlock() leaves no lock to renew and every lock() restarts renewal
+        // while the timeout armed by the previous cycle is still pending
+        for (int i = 0; i < 20; i++) {
+            lock.lock();
+            lock.unlock();
+        }
+
+        lock.lock();
+        try {
+            long before = scriptCalls();
+            Thread.sleep(LOCK_WATCHDOG_TIMEOUT * 3);
+            // a single periodic task renews every LOCK_WATCHDOG_TIMEOUT / 3, about 9 times here
+            assertThat(scriptCalls() - before).isLessThanOrEqualTo(12);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private long scriptCalls() {
+        Map<String, String> stats = redisson.getRedisNodes(RedisNodes.SINGLE).getInstance()
+                .info(RedisNode.InfoSection.COMMANDSTATS);
+        long calls = 0;
+        for (String command : new String[] {"cmdstat_eval", "cmdstat_evalsha"}) {
+            String value = stats.get(command);
+            if (value != null) {
+                calls += Long.parseLong(value.substring("calls=".length(), value.indexOf(',')));
+            }
+        }
+        return calls;
     }
 
 }
