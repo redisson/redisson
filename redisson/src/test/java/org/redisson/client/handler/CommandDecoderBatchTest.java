@@ -164,6 +164,27 @@ class CommandDecoderBatchTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"false, 0", "true, 0", "false, 1", "true, 1"})
+    void testRefusalWarningSanitizesUntrustedLineBreaks(boolean queued, int fragmentSize) {
+        CommandsData batch = queued ? queuedSkipResultBatch(SyncMode.NONE) : skipResultBatch(false, SyncMode.NONE);
+        // Adversarial server bytes: a bare LF must not become a second log line.
+        String reason = "NOPERM client|reply denied\nFORGED log entry";
+        String replies = "-" + reason + "\r\n"
+                + (queued ? "-EXECABORT Transaction discarded because of previous errors.\r\n" : "+OK\r\n")
+                + "-" + reason + "\r\n";
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            assertRejectedBatch(batch, replies, fragmentSize, queued);
+            assertThat(logs.getWarnLogs()).satisfiesExactly(message -> assertThat(message)
+                    .contains("NOPERM client|reply denied_FORGED log entry")
+                    .doesNotContain("\r", "\n"));
+            if (queued) {
+                assertThatThrownBy(batch.getCommands().get(1).getPromise()::join)
+                        .hasMessageContaining("EXECABORT").rootCause().hasMessage(reason);
+            }
+        }
+    }
+
     private void assertRejectedBatch(CommandsData batch, String replies, int fragmentSize, boolean failed) {
         CommandData<String, String> ping = command(RedisCommands.PING);
         CommandData<Integer, Integer> cardinality = command(RedisCommands.SCARD_INT, "set");

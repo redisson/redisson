@@ -324,7 +324,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                         String reason = readString(in, StandardCharsets.US_ASCII);
                         state.setReplyOffError(new RedisException(reason));
                         log.warn("CLIENT REPLY OFF was refused; batch reply suppression is disabled. channel: {}, reason: {}",
-                                channel, reason);
+                                channel, reason.replaceAll("[\\r\\n]", "_"));
                     }
                     in.readerIndex(endIndex);
                     commandBatch.getCommands().get(i).getPromise().complete(null);
