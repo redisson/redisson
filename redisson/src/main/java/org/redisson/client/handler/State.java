@@ -28,6 +28,8 @@ public class State {
 
     private Throwable batchError;
 
+    private Throwable replyOffError;
+
     private int level = -1;
 
     private Object value;
@@ -76,6 +78,14 @@ public class State {
 
     public void setBatchError(Throwable batchError) {
         this.batchError = batchError;
+    }
+
+    public Throwable getReplyOffError() {
+        return replyOffError;
+    }
+
+    public void setReplyOffError(Throwable replyOffError) {
+        this.replyOffError = replyOffError;
     }
 
     @Override

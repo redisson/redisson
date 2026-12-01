@@ -319,6 +319,13 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                 RedisCommand<?> cmd = commandBatch.getCommands().get(i).getCommand();
                 if (commandBatch.isSkipResult() && !skipResult && RedisCommands.CLIENT_REPLY.equals(cmd)) {
                     // Suppression is an optimization. Its rejection must not fail writes that Redis executed.
+                    if (i == 0 && in.getByte(in.readerIndex()) == '-') {
+                        in.readByte();
+                        String reason = readString(in, StandardCharsets.US_ASCII);
+                        state.setReplyOffError(new RedisException(reason));
+                        log.warn("CLIENT REPLY OFF was refused; batch reply suppression is disabled. channel: {}, reason: {}",
+                                channel, reason);
+                    }
                     in.readerIndex(endIndex);
                     commandBatch.getCommands().get(i).getPromise().complete(null);
                     i++;
@@ -345,7 +352,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                     }
                 }
 
-                decode(in, commandData, null, channel, skipConvertor, commandsData, 0, new State());
+                State replyState = new State();
+                if (commandBatch.isQueued() && RedisCommands.EXEC.getName().equals(cmd.getName())) {
+                    replyState.setReplyOffError(state.getReplyOffError());
+                }
+                decode(in, commandData, null, channel, skipConvertor, commandsData, 0, replyState);
                 
                 if (commandData != null
                         && RedisCommands.EXEC.getName().equals(commandData.getCommand().getName())
@@ -503,7 +514,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                         + ". channel: " + channel + " data: " + data));
             } else {
                 if (data != null) {
-                    data.tryFailure(new RedisException(error + ". channel: " + channel + " command: " + LogHelper.toString(data)));
+                    RedisException exception = new RedisException(error + ". channel: " + channel + " command: " + LogHelper.toString(data));
+                    if (error.startsWith("EXECABORT") && state.getReplyOffError() != null) {
+                        exception.initCause(state.getReplyOffError());
+                    }
+                    data.tryFailure(exception);
                 } else {
                     onError(channel, error);
                 }

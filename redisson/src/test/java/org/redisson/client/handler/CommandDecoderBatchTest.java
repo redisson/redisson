@@ -5,6 +5,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.CharsetUtil;
+import nl.altindag.log.LogCaptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,7 +56,10 @@ class CommandDecoderBatchTest {
             "false, WAITAOF, 1", "true, WAITAOF, 1"
     })
     void testSkipResultBatchPreservesFollowingReplies(boolean atomic, SyncMode syncMode, int fragmentSize) {
-        assertFollowingReplies(skipResultBatch(atomic, syncMode), syncMode, fragmentSize, "+OK\r\n");
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            assertFollowingReplies(skipResultBatch(atomic, syncMode), syncMode, fragmentSize, "+OK\r\n");
+            assertThat(logs.getWarnLogs()).isEmpty();
+        }
     }
 
     @ParameterizedTest
@@ -123,9 +127,13 @@ class CommandDecoderBatchTest {
     @CsvSource({"false, 0", "true, 0", "false, 1", "true, 1"})
     void testRejectedReplyOffPreservesFollowingReplies(boolean atomic, int fragmentSize) {
         CommandsData batch = skipResultBatch(atomic, SyncMode.NONE);
-        assertRejectedBatch(batch, "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n"
-                + (atomic ? "+OK\r\n+QUEUED\r\n*1\r\n+OK\r\n" : "+OK\r\n")
-                + "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n", fragmentSize, false);
+        try (LogCaptor logs = LogCaptor.forClass(channel.pipeline().get(CommandDecoder.class).getClass())) {
+            assertRejectedBatch(batch, "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n"
+                    + (atomic ? "+OK\r\n+QUEUED\r\n*1\r\n+OK\r\n" : "+OK\r\n")
+                    + "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n", fragmentSize, false);
+            assertThat(logs.getWarnLogs()).satisfiesExactly(message -> assertThat(message)
+                    .contains("CLIENT REPLY OFF", "suppression is disabled", "NOPERM", "client|reply"));
+        }
     }
 
     @ParameterizedTest
@@ -137,8 +145,23 @@ class CommandDecoderBatchTest {
                 : "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n"
                     + "-EXECABORT Transaction discarded because of previous errors.\r\n"
                     + "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n";
-        assertRejectedBatch(batch, replies, fragmentSize, true);
-        assertThat(batch.getCommands().get(1).getPromise()).isCompletedExceptionally();
+        try (LogCaptor logs = LogCaptor.forClass(channel.pipeline().get(CommandDecoder.class).getClass())) {
+            assertRejectedBatch(batch, replies, fragmentSize, true);
+            assertThatThrownBy(batch.getCommands().get(1).getPromise()::join)
+                    .hasCauseInstanceOf(RedisException.class).hasMessageContaining("EXECABORT");
+            if (replica) {
+                assertThat(logs.getWarnLogs()).isEmpty();
+                assertThatThrownBy(batch.getCommands().get(1).getPromise()::join)
+                        .hasMessageContaining("READONLY").cause().hasNoCause();
+            } else {
+                assertThat(logs.getWarnLogs()).satisfiesExactly(message ->
+                        assertThat(message).contains("NOPERM", "client|reply"));
+                assertThatThrownBy(batch.getCommands().get(1).getPromise()::join)
+                        .rootCause().hasMessage("NOPERM User limited has no permissions to run the 'client|reply' command");
+                assertThatThrownBy(batch.getPromise()::join)
+                        .hasMessageContaining("EXECABORT").rootCause().hasMessageContaining("NOPERM");
+            }
+        }
     }
 
     private void assertRejectedBatch(CommandsData batch, String replies, int fragmentSize, boolean failed) {
@@ -226,6 +249,13 @@ class CommandDecoderBatchTest {
     void testRejectedReplyOffResumesWithRepliesEnabled(boolean atomic, int fragmentSize) {
         channel.pipeline().replace(CommandDecoder.class, "resuming-decoder", new ResumingDecoder());
         testRejectedReplyOffPreservesFollowingReplies(atomic, fragmentSize);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, 0", "true, 0", "false, 1", "true, 1"})
+    void testQueuedRejectionRetainsReasonAfterResume(boolean replica, int fragmentSize) {
+        channel.pipeline().replace(CommandDecoder.class, "resuming-decoder", new ResumingDecoder());
+        testRejectedQueuedReplyOffPreservesFollowingReplies(replica, fragmentSize);
     }
 
     @ParameterizedTest

@@ -824,7 +824,9 @@ public class RedissonBatchTest extends RedisDockerTest {
                 batch.getAtomicLong("rejected:writes").incrementAndGetAsync();
                 if (executionMode == ExecutionMode.REDIS_WRITE_ATOMIC) {
                     assertThatThrownBy(() -> batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
-                            .hasRootCauseInstanceOf(RedisException.class).hasStackTraceContaining("EXECABORT");
+                            .hasCauseInstanceOf(RedisException.class).cause().hasMessageContaining("EXECABORT")
+                            .rootCause().hasMessageContaining(renamed ? "unknown command" : "NOPERM")
+                            .hasMessageContaining(renamed ? "CLIENT" : "client|reply");
                 } else {
                     BatchResult<?> result = batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
                     assertThat(result.getResponses()).isEmpty();
