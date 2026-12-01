@@ -141,9 +141,7 @@ public class ReadLockTask extends LockTask {
         if (oldEntry != null) {
             oldEntry.addThreadId(threadId, lockName, keyPrefix);
         } else {
-            if (tryRun()) {
-                schedule();
-            }
+            schedule();
         }
     }
 

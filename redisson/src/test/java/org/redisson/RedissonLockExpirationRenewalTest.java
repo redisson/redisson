@@ -159,7 +159,16 @@ public class RedissonLockExpirationRenewalTest extends RedisDockerTest {
 
     @Test
     public void testRenewalTimeoutsDontAccumulate() throws InterruptedException {
-        RLock lock = redisson.getLock(LOCK_KEY);
+        assertRenewalTimeoutsDontAccumulate(redisson.getLock(LOCK_KEY));
+    }
+
+    @Test
+    public void testReadLockRenewalTimeoutsDontAccumulate() throws InterruptedException {
+        // read locks start renewal in ReadLockTask.add(), not in RenewalTask.add()
+        assertRenewalTimeoutsDontAccumulate(redisson.getReadWriteLock(LOCK_KEY).readLock());
+    }
+
+    private void assertRenewalTimeoutsDontAccumulate(RLock lock) throws InterruptedException {
         // every unlock() leaves no lock to renew and every lock() restarts renewal
         // while the timeout armed by the previous cycle is still pending
         for (int i = 0; i < 20; i++) {
@@ -171,8 +180,9 @@ public class RedissonLockExpirationRenewalTest extends RedisDockerTest {
         try {
             long before = scriptCalls();
             Thread.sleep(LOCK_WATCHDOG_TIMEOUT * 3);
-            // a single periodic task renews every LOCK_WATCHDOG_TIMEOUT / 3, about 9 times here
-            assertThat(scriptCalls() - before).isLessThanOrEqualTo(12);
+            // a single periodic task renews every LOCK_WATCHDOG_TIMEOUT / 3, about 9 times here;
+            // the lower bound fails if renewal stopped altogether
+            assertThat(scriptCalls() - before).isBetween(5L, 12L);
         } finally {
             lock.unlock();
         }

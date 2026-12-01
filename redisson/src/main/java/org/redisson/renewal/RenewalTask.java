@@ -43,9 +43,6 @@ abstract class RenewalTask implements TimerTask {
     
     final CommandAsyncExecutor executor;
 
-    AtomicBoolean running = new AtomicBoolean();
-
-    // at most one pending timeout, so stop() followed by a restart doesn't add another periodic task
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
     final Map<Integer, Set<String>> slot2names = new ConcurrentHashMap<>();
@@ -54,16 +51,8 @@ abstract class RenewalTask implements TimerTask {
     final long internalLockLeaseTime;
     final int chunkSize;
 
-    boolean tryRun() {
-        return running.compareAndSet(false, true);
-    }
-
-    void stop() {
-        running.set(false);
-    }
-
     public void schedule() {
-        if (!running.get() || !scheduled.compareAndSet(false, true)) {
+        if (!scheduled.compareAndSet(false, true)) {
             return;
         }
 
@@ -98,7 +87,7 @@ abstract class RenewalTask implements TimerTask {
     abstract CompletionStage<Void> renew(Iterator<String> iter, int chunkSize);
 
     void cancelExpirationRenewal(String name, Long threadId) {
-        LockEntry newTask = name2entry.compute(name, (unused, task) -> {
+        name2entry.compute(name, (unused, task) -> {
             if (task == null) {
                 return null;
             }
@@ -122,36 +111,28 @@ abstract class RenewalTask implements TimerTask {
             }
             return task;
         });
-
-        if (newTask == null) {
-            if (!name2entry.isEmpty()) {
-                return;
-            }
-
-            stop();
-
-            if (!name2entry.isEmpty() && tryRun()) {
-                schedule();
-            }
-        }
     }
 
     final void add(String rawName, String lockName, long threadId, LockEntry entry) {
-        name2entry.compute(rawName, (k, oldEntry) -> {
+        LockEntry current = name2entry.compute(rawName, (k, oldEntry) -> {
             addSlotName(rawName);
 
             LockEntry returnEntry = entry;
             if (oldEntry != null) {
                 oldEntry.addThreadId(threadId, lockName);
                 returnEntry = oldEntry;
-            } else {
-                if (tryRun()) {
-                    schedule();
-                }
             }
             return returnEntry;
         });
 
+        // only the add() that inserted the entry arms a timeout: an entry that was already there is
+        // covered by the add() that inserted it. It's armed after compute() returns, not inside it,
+        // so the entry is visible first. From inside, schedule() can lose the CAS to a pending
+        // timeout that then fires before the entry is visible, finds nothing to renew and ends
+        // the chain
+        if (current == entry) {
+            schedule();
+        }
     }
 
     void addSlotName(String rawName) {
@@ -171,6 +152,11 @@ abstract class RenewalTask implements TimerTask {
     
     @Override
     public void run(Timeout timeout) {
+        // cleared before the renewal round, not after it completes: a lock added during a slow
+        // round then arms its own timeout instead of waiting for the round plus a period, and the
+        // round's own schedule() loses the CAS. The cost: rounds overlap while one outlasts a
+        // period. They still can't start more often than once per period, because only one
+        // timeout is ever pending
         scheduled.set(false);
         if (executor.getServiceManager().isShuttingDown()) {
             return;
@@ -180,11 +166,11 @@ abstract class RenewalTask implements TimerTask {
         future.whenComplete((result, e) -> {
             if (e != null) {
                 log.error("Can't update locks {} expiration", name2entry.keySet(), e);
-                schedule();
-                return;
             }
 
-            schedule();
+            if (!name2entry.isEmpty()) {
+                schedule();
+            }
         });
     }
 
