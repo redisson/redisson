@@ -45,6 +45,9 @@ abstract class RenewalTask implements TimerTask {
 
     AtomicBoolean running = new AtomicBoolean();
 
+    // at most one pending timeout, so stop() followed by a restart doesn't add another periodic task
+    private final AtomicBoolean scheduled = new AtomicBoolean();
+
     final Map<Integer, Set<String>> slot2names = new ConcurrentHashMap<>();
     final Map<String, LockEntry> name2entry = new ConcurrentHashMap<>();
 
@@ -60,7 +63,7 @@ abstract class RenewalTask implements TimerTask {
     }
 
     public void schedule() {
-        if (!running.get()) {
+        if (!running.get() || !scheduled.compareAndSet(false, true)) {
             return;
         }
 
@@ -168,6 +171,7 @@ abstract class RenewalTask implements TimerTask {
     
     @Override
     public void run(Timeout timeout) {
+        scheduled.set(false);
         if (executor.getServiceManager().isShuttingDown()) {
             return;
         }
