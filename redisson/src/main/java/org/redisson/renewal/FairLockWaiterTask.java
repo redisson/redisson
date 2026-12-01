@@ -118,7 +118,7 @@ public class FairLockWaiterTask extends RenewalTask {
 
     public void add(String rawName, String aliveSetName, String timeoutSetName, String lockName, long threadId) {
         FairLockWaiterEntry entry = new FairLockWaiterEntry(aliveSetName, timeoutSetName);
-        entry.addThreadId(threadId, lockName);
+        entry.addThreadId(threadId, lockName, nextRegistrationId());
 
         add(rawName, lockName, threadId, entry);
     }

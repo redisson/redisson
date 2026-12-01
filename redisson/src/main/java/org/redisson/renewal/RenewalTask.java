@@ -31,6 +31,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 
@@ -50,6 +51,14 @@ abstract class RenewalTask implements TimerTask {
 
     final long internalLockLeaseTime;
     final int chunkSize;
+
+    private final AtomicLong registrationCounter = new AtomicLong();
+
+    // Every acquire registers its hold under a new id, so a renewal result computed for an earlier hold
+    // cannot cancel a later one (see cancelExpirationRenewal).
+    long nextRegistrationId() {
+        return registrationCounter.incrementAndGet();
+    }
 
     public void schedule() {
         if (!scheduled.compareAndSet(false, true)) {
@@ -87,9 +96,24 @@ abstract class RenewalTask implements TimerTask {
     abstract CompletionStage<Void> renew(Iterator<String> iter, int chunkSize);
 
     void cancelExpirationRenewal(String name, Long threadId) {
+        cancelExpirationRenewal(name, threadId, null);
+    }
+
+    /**
+     * Cancels the renewal of the holds of the thread.
+     *
+     * @param registrationId the registration a renewal result was computed for. The thread can release
+     *          and retake the lock before the result arrives, so the cancel applies only if that
+     *          registration is still the latest one. {@code null} cancels the latest registration.
+     */
+    void cancelExpirationRenewal(String name, Long threadId, Long registrationId) {
         name2entry.compute(name, (unused, task) -> {
             if (task == null) {
                 return null;
+            }
+
+            if (registrationId != null && !task.hasRegistration(threadId, registrationId)) {
+                return task;
             }
 
             if (threadId != null) {
@@ -119,7 +143,7 @@ abstract class RenewalTask implements TimerTask {
 
             LockEntry returnEntry = entry;
             if (oldEntry != null) {
-                oldEntry.addThreadId(threadId, lockName);
+                oldEntry.addThreadId(threadId, lockName, nextRegistrationId());
                 returnEntry = oldEntry;
             }
             return returnEntry;

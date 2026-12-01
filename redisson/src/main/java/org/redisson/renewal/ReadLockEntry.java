@@ -32,7 +32,7 @@ public class ReadLockEntry extends LockEntry {
         return threadId2keyPrefix.get(threadId);
     }
 
-    public void addThreadId(long threadId, String lockName, String keyPrefix) {
+    public void addThreadId(long threadId, String lockName, String keyPrefix, long registrationId) {
         threadId2counter.compute(threadId, (t, counter) -> {
             counter = Optional.ofNullable(counter).orElse(0);
             counter++;
@@ -41,6 +41,7 @@ public class ReadLockEntry extends LockEntry {
         });
         threadId2lockName.putIfAbsent(threadId, lockName);
         threadId2keyPrefix.putIfAbsent(threadId, keyPrefix);
+        threadId2registration.put(threadId, registrationId);
     }
 
     @Override
@@ -51,6 +52,7 @@ public class ReadLockEntry extends LockEntry {
                 threadsQueue.removeIf(v -> v == threadId);
                 threadId2lockName.remove(threadId);
                 threadId2keyPrefix.remove(threadId);
+                threadId2registration.remove(threadId);
                 return null;
             }
             return counter;

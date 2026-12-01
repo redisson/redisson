@@ -42,6 +42,7 @@ public class FastMultilockTask extends LockTask {
 
     private ChunkExecution<Boolean> buildChunk(Iterator<String> iter, int chunkSize) {
         Map<String, Long> name2lockName = new HashMap<>();
+        Map<String, Long> name2registration = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
         args.add(System.currentTimeMillis());
@@ -66,6 +67,7 @@ public class FastMultilockTask extends LockTask {
             args.add(entry.getLockName(threadId));
             args.addAll(entry.getFields());
             name2lockName.put(key, threadId);
+            name2registration.put(key, entry.getRegistrationId(threadId));
         }
 
         // No valid entries found - signal completion
@@ -105,14 +107,14 @@ public class FastMultilockTask extends LockTask {
 
         return new ChunkExecution<>(f, exists -> {
             if (!exists) {
-                cancelExpirationRenewal(firstName, name2lockName.get(firstName));
+                cancelExpirationRenewal(firstName, name2lockName.get(firstName), name2registration.get(firstName));
             }
         });
     }
 
     public void add(String rawName, String lockName, long threadId, Collection<String> fields) {
         FastMultilockEntry entry = new FastMultilockEntry(fields);
-        entry.addThreadId(threadId, lockName);
+        entry.addThreadId(threadId, lockName, nextRegistrationId());
 
         add(rawName, lockName, threadId, entry);
     }

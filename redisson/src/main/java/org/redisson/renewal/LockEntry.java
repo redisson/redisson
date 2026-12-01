@@ -31,6 +31,7 @@ public class LockEntry {
     final Queue<Long> threadsQueue = new ConcurrentLinkedQueue<>();
     final Map<Long, Integer> threadId2counter = new ConcurrentHashMap<>();
     final Map<Long, String> threadId2lockName = new ConcurrentHashMap<>();
+    final Map<Long, Long> threadId2registration = new ConcurrentHashMap<>();
 
     LockEntry() {
         super();
@@ -40,7 +41,18 @@ public class LockEntry {
         return threadId2lockName.get(threadId);
     }
 
-    public void addThreadId(long threadId, String lockName) {
+    /**
+     * Returns the id of the thread's latest registration, or {@code 0} if the thread is not registered.
+     */
+    public long getRegistrationId(long threadId) {
+        return threadId2registration.getOrDefault(threadId, 0L);
+    }
+
+    public boolean hasRegistration(long threadId, long registrationId) {
+        return threadId2registration.getOrDefault(threadId, -1L) == registrationId;
+    }
+
+    public void addThreadId(long threadId, String lockName, long registrationId) {
         threadId2counter.compute(threadId, (t, counter) -> {
             counter = Optional.ofNullable(counter).orElse(0);
             counter++;
@@ -48,6 +60,7 @@ public class LockEntry {
             return counter;
         });
         threadId2lockName.putIfAbsent(threadId, lockName);
+        threadId2registration.put(threadId, registrationId);
     }
 
     public boolean hasNoThreads() {
@@ -64,6 +77,7 @@ public class LockEntry {
             if (counter == 0) {
                 threadsQueue.removeIf(v-> v == threadId);
                 threadId2lockName.remove(threadId);
+                threadId2registration.remove(threadId);
                 return null;
             }
             return counter;

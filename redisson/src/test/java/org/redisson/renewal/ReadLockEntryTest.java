@@ -11,7 +11,7 @@ public class ReadLockEntryTest {
         ReadLockEntry entry = new ReadLockEntry();
         long threadId = 1L;
 
-        entry.addThreadId(threadId, "lock", "prefix");
+        entry.addThreadId(threadId, "lock", "prefix", 1);
         entry.removeThreadId(threadId);
 
         assertThat(entry.hasNoThreads()).isTrue();
@@ -24,8 +24,8 @@ public class ReadLockEntryTest {
         long threadId = 1L;
 
         // read lock acquired reentrantly by the same thread
-        entry.addThreadId(threadId, "lock", "prefix");
-        entry.addThreadId(threadId, "lock", "prefix");
+        entry.addThreadId(threadId, "lock", "prefix", 1);
+        entry.addThreadId(threadId, "lock", "prefix", 2);
 
         // and fully released
         entry.removeThreadId(threadId);
