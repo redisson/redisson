@@ -97,10 +97,10 @@ public final class RedissonSpinLock extends RedissonBaseLock {
     }
 
     private Long tryAcquire(long leaseTime, TimeUnit unit, long threadId) {
-        return get(tryAcquireAsync(leaseTime, unit, threadId));
+        return get(tryAcquireAsync(leaseTime, unit, threadId, true));
     }
 
-    private <T> RFuture<Long> tryAcquireAsync(long leaseTime, TimeUnit unit, long threadId) {
+    private <T> RFuture<Long> tryAcquireAsync(long leaseTime, TimeUnit unit, long threadId, boolean scheduleRenewal) {
         if (leaseTime > 0) {
             RFuture<Long> acquiredFuture = tryLockInnerAsync(leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
             CompletionStage<Long> s = handleNoSync(threadId, acquiredFuture);
@@ -112,18 +112,29 @@ public final class RedissonSpinLock extends RedissonBaseLock {
         CompletionStage<Long> s = handleNoSync(threadId, ttlRemainingFuture);
         ttlRemainingFuture = new CompletableFutureWrapper<>(s);
 
-        ttlRemainingFuture.thenAccept(ttlRemaining -> {
-            // lock acquired
-            if (ttlRemaining == null) {
-                scheduleExpirationRenewal(threadId);
-            }
-        });
+        if (scheduleRenewal) {
+            ttlRemainingFuture.thenAccept(ttlRemaining -> {
+                // lock acquired
+                if (ttlRemaining == null) {
+                    scheduleExpirationRenewal(threadId);
+                }
+            });
+        }
         return ttlRemainingFuture;
     }
 
     @Override
     public boolean tryLock() {
-        return get(tryLockAsync());
+        long threadId = Thread.currentThread().getId();
+
+        // The renewal is scheduled below, after the result was received, and not when the reply arrived.
+        // A thread that is interrupted while it waits for the reply does not get the lock, also when
+        // Redis has acquired it: the lock then expires on its own instead of being renewed.
+        boolean acquired = get(tryAcquireAsync(-1, null, threadId, false)) == null;
+        if (acquired) {
+            scheduleExpirationRenewal(threadId);
+        }
+        return acquired;
     }
 
     <T> RFuture<T> tryLockInnerAsync(long leaseTime, TimeUnit unit, long threadId, RedisStrictCommand<T> command) {
@@ -235,7 +246,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     private void lockAsync(long leaseTime, TimeUnit unit, long currentThreadId, CompletableFuture<Void> result,
                            LockOptions.BackOffPolicy backOffPolicy) {
-        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId, true);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 result.completeExceptionally(e);
@@ -259,7 +270,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     @Override
     public RFuture<Boolean> tryLockAsync(long threadId) {
-        RFuture<Long> longRFuture = tryAcquireAsync(-1, null, threadId);
+        RFuture<Long> longRFuture = tryAcquireAsync(-1, null, threadId, true);
         CompletionStage<Boolean> f = longRFuture.thenApply(res -> res == null);
         return new CompletableFutureWrapper<>(f);
     }
@@ -277,7 +288,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     private void tryLock(long startTime, long leaseTime, TimeUnit unit, long currentThreadId, CompletableFuture<Boolean> result,
                          long waitTime, LockOptions.BackOffPolicy backOffPolicy) {
-        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId, true);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 result.completeExceptionally(e);
