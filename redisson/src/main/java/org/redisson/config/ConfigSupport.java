@@ -29,6 +29,7 @@ import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.Constructor;
+import org.yaml.snakeyaml.inspector.TagInspector;
 import org.yaml.snakeyaml.introspector.BeanAccess;
 import org.yaml.snakeyaml.introspector.Property;
 import org.yaml.snakeyaml.introspector.PropertyUtils;
@@ -75,9 +76,65 @@ public class ConfigSupport {
         this.useCaseInsensitive = useCaseInsensitive;
     }
 
+    /**
+     * Creates a YAML tag inspector, which allows global tags only for classes in the
+     * {@code org.redisson} package and for implementations of the user-configurable
+     * service types listed in {@link #TAG_ALLOWED_TYPES}. The YAML config file
+     * instantiates classes through these tags, so allowing arbitrary classes here
+     * would let the config text run code on the host.
+     *
+     * @param classLoader class loader to resolve candidate classes, may be {@code null}
+     * @return tag inspector
+     */
+    public static TagInspector createTagInspector(ClassLoader classLoader) {
+        return tag -> {
+            String className = tag.getClassName();
+            if (className.startsWith("org.redisson.")) {
+                return true;
+            }
+            try {
+                // load without initialization, construction of the allowed class happens later
+                Class<?> clazz;
+                if (classLoader != null) {
+                    clazz = Class.forName(className, false, classLoader);
+                } else {
+                    clazz = Class.forName(className, false, Thread.currentThread().getContextClassLoader());
+                }
+                for (Class<?> type : TAG_ALLOWED_TYPES) {
+                    if (type.isAssignableFrom(clazz)) {
+                        return true;
+                    }
+                }
+                return false;
+            } catch (Throwable e) {
+                return false;
+            }
+        };
+    }
+
+    /**
+     * Config property types a user may set through YAML tags outside the
+     * {@code org.redisson} package.
+     */
+    public static final List<Class<?>> TAG_ALLOWED_TYPES = Arrays.asList(
+            Codec.class,
+            NameMapper.class,
+            NatMapper.class,
+            CredentialsResolver.class,
+            CommandMapper.class,
+            NettyHook.class,
+            FailedNodeDetector.class,
+            RedissonNodeInitializer.class,
+            AddressResolverGroupFactory.class,
+            ConnectionListener.class,
+            LoadBalancer.class,
+            EventLoopGroup.class,
+            ExecutorService.class
+    );
+
     private Yaml createYamlParser(ClassLoader classLoader, boolean useCaseInsensitive) {
         LoaderOptions loaderOptions = new LoaderOptions();
-        loaderOptions.setTagInspector(tag -> true);
+        loaderOptions.setTagInspector(createTagInspector(classLoader));
 
         DumperOptions dumperOptions = new DumperOptions();
         dumperOptions.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
@@ -834,7 +891,7 @@ public class ConfigSupport {
 
     public <T> T fromYAML(File file, Class<T> configType, ClassLoader classLoader) throws IOException {
         LoaderOptions loaderOptions = new LoaderOptions();
-        loaderOptions.setTagInspector(tag -> true); // Allow all tags
+        loaderOptions.setTagInspector(createTagInspector(classLoader));
 
         DumperOptions dumperOptions = new DumperOptions();
         Yaml yamlParser = new Yaml(new DelayConstructor(classLoader, loaderOptions, useCaseInsensitive),
@@ -890,9 +947,9 @@ public class ConfigSupport {
         return result.toString();
     }
 
-    private static final Pattern TAG_UNFIX_PATTERN = Pattern.compile("!<([a-zA-Z0-9_.]+)>");
+    private static final Pattern TAG_UNFIX_PATTERN = Pattern.compile("!<([a-zA-Z0-9_.$]+)>");
 
-    private String unfixTagFormat(String yaml) {
+    public static String unfixTagFormat(String yaml) {
         // Pattern to match tags like !<className>
         // and convert them back to !!className format for parsing
         Matcher matcher = TAG_UNFIX_PATTERN.matcher(yaml);
@@ -900,7 +957,7 @@ public class ConfigSupport {
 
         while (matcher.find()) {
             String className = matcher.group(1);
-            matcher.appendReplacement(result, "!!" + className);
+            matcher.appendReplacement(result, Matcher.quoteReplacement("!!" + className));
         }
         matcher.appendTail(result);
 

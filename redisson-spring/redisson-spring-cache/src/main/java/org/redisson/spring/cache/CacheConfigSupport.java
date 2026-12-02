@@ -18,6 +18,7 @@ package org.redisson.spring.cache;
 import jodd.bean.BeanUtil;
 import jodd.bean.BeanUtilBean;
 import jodd.bean.BeanVisitor;
+import org.redisson.config.ConfigSupport;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -28,7 +29,9 @@ import org.yaml.snakeyaml.representer.Representer;
 
 import java.io.*;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  *
@@ -41,7 +44,7 @@ public class CacheConfigSupport {
 
     public CacheConfigSupport() {
         LoaderOptions yamlLoaderOptions = new LoaderOptions();
-        yamlLoaderOptions.setTagInspector(tag -> true); // Allow all tags
+        yamlLoaderOptions.setTagInspector(ConfigSupport.createTagInspector(null));
 
         DumperOptions yamlDumperOptions = new DumperOptions();
         yamlDumperOptions.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
@@ -93,7 +96,7 @@ public class CacheConfigSupport {
     }
 
     public Map<String, CacheConfig> fromYAML(String content) throws IOException {
-        Map<String, Map<String, Object>> m = yamlParser.loadAs(content, Map.class);
+        Map<String, Map<String, Object>> m = yamlParser.loadAs(ConfigSupport.unfixTagFormat(content), Map.class);
         return fromMap(m, CacheConfig.class);
     }
 
@@ -164,26 +167,32 @@ public class CacheConfigSupport {
 
     public Map<String, CacheConfig> fromYAML(File file) throws IOException {
         try (FileReader reader = new FileReader(file)) {
-            Map<String, Map<String, Object>> m = yamlParser.loadAs(reader, Map.class);
-            return fromMap(m, CacheConfig.class);
+            return fromYAML(reader);
         }
     }
 
     public Map<String, CacheConfig> fromYAML(URL url) throws IOException {
         try (InputStream is = url.openStream()) {
-            Map<String, Map<String, Object>> m = yamlParser.loadAs(is, Map.class);
-            return fromMap(m, CacheConfig.class);
+            return fromYAML(new InputStreamReader(is, StandardCharsets.UTF_8));
         }
     }
 
     public Map<String, CacheConfig> fromYAML(Reader reader) {
-        Map<String, Map<String, Object>> m = yamlParser.loadAs(reader, Map.class);
-        return fromMap(m, CacheConfig.class);
+        try {
+            return fromYAML(new BufferedReader(reader).lines().collect(Collectors.joining("\n")));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     public Map<String, CacheConfig> fromYAML(InputStream inputStream) {
-        Map<String, Map<String, Object>> m = yamlParser.loadAs(inputStream, Map.class);
-        return fromMap(m, CacheConfig.class);
+        String content = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8))
+                .lines().collect(Collectors.joining("\n"));
+        try {
+            return fromYAML(content);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     public String toYAML(Map<String, ? extends CacheConfig> configs) {
