@@ -84,15 +84,15 @@ public class FailedConnectionDetector implements FailedNodeDetector {
     @Override
     public void onCommandFailed(Throwable cause) {
     }
-
     @Override
     public boolean isNodeFailed() {
         long failTime = firstFailTime.get();
         if (failTime != 0 && checkInterval > 0) {
-          return System.currentTimeMillis() - failTime > checkInterval;
-      }
-       return false;
-  }
+            return System.currentTimeMillis() - failTime > checkInterval;
+        }
+
+        return false;
+    }
 
     @Override
     public FailedNodeDetector copy() {
