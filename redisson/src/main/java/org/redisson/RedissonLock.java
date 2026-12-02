@@ -182,7 +182,12 @@ public class RedissonLock extends RedissonBaseLock {
     }
     
     private Long tryAcquire(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
-        return get(tryAcquireAsync0(waitTime, leaseTime, unit, threadId));
+        // see tryLock(): the renewal is scheduled here, once the result was received
+        Long ttl = get(getServiceManager().execute(() -> tryAcquireAsync(waitTime, leaseTime, unit, threadId, false)));
+        if (ttl == null && leaseTime <= 0) {
+            scheduleExpirationRenewal(threadId);
+        }
+        return ttl;
     }
 
     private RFuture<Long> tryAcquireAsync0(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
@@ -190,6 +195,15 @@ public class RedissonLock extends RedissonBaseLock {
     }
 
     private RFuture<Boolean> tryAcquireOnceAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
+        return tryAcquireOnceAsync(waitTime, leaseTime, unit, threadId, true);
+    }
+
+    /**
+     * Acquires the lock once. The renewal of a lock without lease time is scheduled by the caller when
+     * {@code scheduleRenewal} is false.
+     */
+    private RFuture<Boolean> tryAcquireOnceAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId,
+                                                 boolean scheduleRenewal) {
         CompletionStage<Boolean> acquiredFuture;
         if (leaseTime > 0) {
             acquiredFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_NULL_BOOLEAN);
@@ -205,7 +219,7 @@ public class RedissonLock extends RedissonBaseLock {
             if (acquired) {
                 if (leaseTime > 0) {
                     internalLockLeaseTime = unit.toMillis(leaseTime);
-                } else {
+                } else if (scheduleRenewal) {
                     scheduleExpirationRenewal(threadId);
                 }
             }
@@ -215,6 +229,11 @@ public class RedissonLock extends RedissonBaseLock {
     }
 
     private RFuture<Long> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
+        return tryAcquireAsync(waitTime, leaseTime, unit, threadId, true);
+    }
+
+    private RFuture<Long> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId,
+                                          boolean scheduleRenewal) {
         CompletionStage<Long> ttlRemainingFuture;
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
@@ -229,7 +248,7 @@ public class RedissonLock extends RedissonBaseLock {
             if (ttlRemaining == null) {
                 if (leaseTime > 0) {
                     internalLockLeaseTime = unit.toMillis(leaseTime);
-                } else {
+                } else if (scheduleRenewal) {
                     scheduleExpirationRenewal(threadId);
                 }
             }
@@ -240,7 +259,17 @@ public class RedissonLock extends RedissonBaseLock {
 
     @Override
     public boolean tryLock() {
-        return get(tryLockAsync());
+        long threadId = Thread.currentThread().getId();
+
+        // The renewal is scheduled below, after the result was received, and not when the reply arrived.
+        // A thread that is interrupted while it waits for the reply does not get the lock, also when
+        // Redis has acquired it: the lock then expires on its own instead of being renewed.
+        boolean acquired = get(getServiceManager().execute(
+                () -> tryAcquireOnceAsync(-1, -1, null, threadId, false)));
+        if (acquired) {
+            scheduleExpirationRenewal(threadId);
+        }
+        return acquired;
     }
 
     <T> RFuture<T> tryLockInnerAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId, RedisStrictCommand<T> command) {
