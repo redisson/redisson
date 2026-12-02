@@ -87,8 +87,9 @@ public class FailedConnectionDetector implements FailedNodeDetector {
 
     @Override
     public boolean isNodeFailed() {
-        if (firstFailTime.get() != 0 && checkInterval > 0) {
-            return System.currentTimeMillis() - firstFailTime.get() > checkInterval;
+        long failTime = firstFailTime.get();
+        if (failTime != 0 && checkInterval > 0) {
+            return System.currentTimeMillis() - failTime > checkInterval;
         }
 
         return false;
