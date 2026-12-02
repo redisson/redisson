@@ -16,7 +16,6 @@
 package org.redisson.renewal;
 
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -33,30 +32,13 @@ public class ReadLockEntry extends LockEntry {
     }
 
     public void addThreadId(long threadId, String lockName, String keyPrefix, long registrationId) {
-        threadId2counter.compute(threadId, (t, counter) -> {
-            counter = Optional.ofNullable(counter).orElse(0);
-            counter++;
-            threadsQueue.add(threadId);
-            return counter;
-        });
-        threadId2lockName.putIfAbsent(threadId, lockName);
+        super.addThreadId(threadId, lockName, registrationId);
         threadId2keyPrefix.putIfAbsent(threadId, keyPrefix);
-        threadId2registration.put(threadId, registrationId);
     }
 
     @Override
-    public void removeThreadId(long threadId) {
-        threadId2counter.computeIfPresent(threadId, (t, counter) -> {
-            counter--;
-            if (counter == 0) {
-                threadsQueue.removeIf(v -> v == threadId);
-                threadId2lockName.remove(threadId);
-                threadId2keyPrefix.remove(threadId);
-                threadId2registration.remove(threadId);
-                return null;
-            }
-            return counter;
-        });
+    void onThreadRemoved(long threadId) {
+        threadId2keyPrefix.remove(threadId);
     }
 
 }

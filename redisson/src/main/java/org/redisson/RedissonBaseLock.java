@@ -74,7 +74,22 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     }
 
     protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
-        renewalScheduler.cancelLockRenewal(getRawName(), threadId);
+        cancelExpirationRenewal(threadId, unlockResult, null);
+    }
+
+    /**
+     * Cancels the renewal of the holds of the thread.
+     *
+     * @param registrationId the registration this cancel removes, read when the operation that
+     *          cancels was started. {@code null} removes the hold the thread took last, or every
+     *          hold when the thread is not named either (forceUnlock).
+     */
+    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult, Long registrationId) {
+        if (registrationId == null) {
+            renewalScheduler.cancelLockRenewal(getRawName(), threadId);
+        } else {
+            renewalScheduler.cancelLockRenewal(getRawName(), threadId, registrationId);
+        }
     }
 
     protected final <T> RFuture<T> evalWriteSyncedNoRetryAsync(String key, Codec codec, RedisCommand<T> evalCommandType, String script, List<Object> keys, Object... params) {
@@ -159,13 +174,24 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     @Override
     public RFuture<Void> unlockAsync(long threadId) {
         String requestId = getServiceManager().generateId();
-        return getServiceManager().execute(() -> unlockAsync0(threadId, requestId));
+        // The registration id is read before the script is sent: the cancel must not touch a hold
+        // the thread takes after this release, and a retry of the operation cancels the same
+        // registration again, which removes nothing the second time
+        Long registrationId = getRegistrationId(threadId);
+        return getServiceManager().execute(() -> unlockAsync0(threadId, requestId, registrationId));
     }
 
-    private RFuture<Void> unlockAsync0(long threadId, String requestId) {
+    /**
+     * Returns the id of the hold the thread took last, or {@code null} if it holds none.
+     */
+    protected Long getRegistrationId(long threadId) {
+        return renewalScheduler.getLockRegistrationId(getRawName(), threadId);
+    }
+
+    private RFuture<Void> unlockAsync0(long threadId, String requestId, Long registrationId) {
         CompletionStage<Boolean> future = unlockInnerAsync(threadId, requestId);
         CompletionStage<Void> f = future.handle((res, e) -> {
-            cancelExpirationRenewal(threadId, res);
+            cancelExpirationRenewal(threadId, res, registrationId);
 
             if (e != null) {
                 if (e instanceof CompletionException) {

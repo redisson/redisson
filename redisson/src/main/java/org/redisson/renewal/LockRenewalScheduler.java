@@ -18,6 +18,8 @@ package org.redisson.renewal;
 import org.redisson.command.CommandAsyncExecutor;
 
 import java.util.Collection;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -36,6 +38,14 @@ public final class LockRenewalScheduler {
     private final int batchSize;
     private final long internalLockLeaseTime;
 
+    // one counter for every registration id: a read lock cancels in the lock and in the read lock
+    // renewal task, so an id must not name a hold of the other task
+    private final AtomicLong registrationCounter = new AtomicLong();
+
+    long nextRegistrationId() {
+        return registrationCounter.incrementAndGet();
+    }
+
     public LockRenewalScheduler(CommandAsyncExecutor executor) {
         this.executor = executor;
         this.internalLockLeaseTime = executor.getServiceManager().getCfg().getLockWatchdogTimeout();
@@ -43,25 +53,25 @@ public final class LockRenewalScheduler {
     }
 
     public void renewReadLock(String name, Long threadId, String lockName, String keyPrefix) {
-        readLockReference.compareAndSet(null, new ReadLockTask(internalLockLeaseTime, executor, batchSize));
+        readLockReference.compareAndSet(null, new ReadLockTask(internalLockLeaseTime, executor, batchSize, this::nextRegistrationId));
         ReadLockTask task = readLockReference.get();
         task.add(name, lockName, threadId, keyPrefix);
     }
 
     public void renewFastMultiLock(String name, Long threadId, String lockName, Collection<String> fields) {
-        multilockReference.compareAndSet(null, new FastMultilockTask(internalLockLeaseTime, executor));
+        multilockReference.compareAndSet(null, new FastMultilockTask(internalLockLeaseTime, executor, this::nextRegistrationId));
         FastMultilockTask task = multilockReference.get();
         task.add(name, lockName, threadId, fields);
     }
 
     public void renewLock(String name, Long threadId, String lockName) {
-        reference.compareAndSet(null, new LockTask(internalLockLeaseTime, executor, batchSize));
+        reference.compareAndSet(null, new LockTask(internalLockLeaseTime, executor, batchSize, this::nextRegistrationId));
         LockTask task = reference.get();
         task.add(name, lockName, threadId);
     }
 
     public void renewFairLockWaiter(String name, String aliveSetName, String timeoutSetName, Long threadId, String lockName) {
-        fairLockWaiterReference.compareAndSet(null, new FairLockWaiterTask(internalLockLeaseTime, executor, batchSize));
+        fairLockWaiterReference.compareAndSet(null, new FairLockWaiterTask(internalLockLeaseTime, executor, batchSize, this::nextRegistrationId));
         FairLockWaiterTask task = fairLockWaiterReference.get();
         task.add(name, aliveSetName, timeoutSetName, lockName, threadId);
     }
@@ -80,10 +90,24 @@ public final class LockRenewalScheduler {
         }
     }
 
+    public void cancelReadLockRenewal(String name, Long threadId, long registrationId) {
+        ReadLockTask rtask = readLockReference.get();
+        if (rtask != null) {
+            rtask.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
+        }
+    }
+
     public void cancelFastMultilockRenewl(String name, Long threadId) {
         FastMultilockTask mtask = multilockReference.get();
         if (mtask != null) {
             mtask.cancelExpirationRenewal(name, threadId);
+        }
+    }
+
+    public void cancelFastMultilockRenewl(String name, Long threadId, long registrationId) {
+        FastMultilockTask mtask = multilockReference.get();
+        if (mtask != null) {
+            mtask.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
         }
     }
 
@@ -92,6 +116,36 @@ public final class LockRenewalScheduler {
         if (task != null) {
             task.cancelExpirationRenewal(name, threadId);
         }
+    }
+
+    public void cancelLockRenewal(String name, Long threadId, long registrationId) {
+        LockTask task = reference.get();
+        if (task != null) {
+            task.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
+        }
+    }
+
+    public Long getLockRegistrationId(String name, long threadId) {
+        return getRegistrationId(reference.get(), name, threadId);
+    }
+
+    public Long getReadLockRegistrationId(String name, long threadId) {
+        return getRegistrationId(readLockReference.get(), name, threadId);
+    }
+
+    public Long getFastMultilockRegistrationId(String name, long threadId) {
+        return getRegistrationId(multilockReference.get(), name, threadId);
+    }
+
+    private Long getRegistrationId(RenewalTask task, String name, long threadId) {
+        if (task == null) {
+            return null;
+        }
+        LockEntry entry = task.name2entry.get(name);
+        if (entry == null) {
+            return null;
+        }
+        return entry.getNewestRegistrationId(threadId);
     }
 
     public boolean isLockRenewed(String name, long threadId) {

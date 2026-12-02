@@ -317,8 +317,17 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     }
 
     @Override
-    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
-        renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId);
+    protected Long getRegistrationId(long threadId) {
+        return renewalScheduler.getFastMultilockRegistrationId(getRawName(), threadId);
+    }
+
+    @Override
+    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult, Long registrationId) {
+        if (registrationId == null) {
+            renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId);
+        } else {
+            renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId, registrationId);
+        }
     }
 
     @Override
@@ -567,40 +576,6 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                         "return removeCount; ",
                 Arrays.asList(getRawName(), getChannelName()),
                 params.toArray());
-    }
-
-    @Override
-    public RFuture<Void> unlockAsync() {
-        return unlockAsync(Thread.currentThread().getId());
-    }
-
-    @Override
-    public RFuture<Void> unlockAsync(long threadId) {
-        String requestId = getServiceManager().generateId();
-        return getServiceManager().execute(() -> unlockAsync0(threadId, requestId));
-    }
-
-    private RFuture<Void> unlockAsync0(long threadId, String requestId) {
-        CompletionStage<Boolean> future = unlockInnerAsync(threadId, requestId);
-        CompletionStage<Void> f = future.handle((res, e) -> {
-            cancelExpirationRenewal(threadId, res);
-
-            if (e != null) {
-                if (e instanceof CompletionException) {
-                    throw (CompletionException) e;
-                }
-                throw new CompletionException(e);
-            }
-            if (res == null) {
-                IllegalMonitorStateException cause = new IllegalMonitorStateException("attempt to unlock lock, not locked by current thread by node id: "
-                        + id + " thread-id: " + threadId);
-                throw new CompletionException(cause);
-            }
-
-            return null;
-        });
-
-        return new CompletableFutureWrapper<>(f);
     }
 
     @Override

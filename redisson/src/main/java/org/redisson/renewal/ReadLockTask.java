@@ -24,6 +24,7 @@ import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.function.LongSupplier;
 
 /**
  *
@@ -32,8 +33,8 @@ import java.util.concurrent.CompletionStage;
  */
 public class ReadLockTask extends LockTask {
 
-    public ReadLockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize) {
-        super(internalLockLeaseTime, executor, chunkSize);
+    public ReadLockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize, LongSupplier registrationIdGenerator) {
+        super(internalLockLeaseTime, executor, chunkSize, registrationIdGenerator);
     }
 
     @Override
@@ -42,7 +43,7 @@ public class ReadLockTask extends LockTask {
     }
 
     private ChunkExecution<List<Object>> buildChunk(Iterator<String> iter, int chunkSize) {
-        Map<String, Map<Long, Long>> name2threadIds = new HashMap<>();
+        Map<String, Map<Long, List<Long>>> name2threadIds = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
 
@@ -77,9 +78,11 @@ public class ReadLockTask extends LockTask {
             args.add(lockNames.size());
             args.addAll(lockNames);
 
-            Map<Long, Long> threadIds = new LinkedHashMap<>();
+            Map<Long, List<Long>> threadIds = new LinkedHashMap<>();
             for (Long id : snapshot.keySet()) {
-                threadIds.put(id, entry.getRegistrationId(id));
+                // the ids of the holds the renewal is computed for, so a "gone" result removes
+                // exactly those and a hold taken after it stays
+                threadIds.put(id, entry.getRegistrationIds(id));
             }
             name2threadIds.put(key, threadIds);
         }
@@ -124,10 +127,10 @@ public class ReadLockTask extends LockTask {
             keys.removeAll(existingNames);
             for (Object k : keys) {
                 String key = k.toString();
-                Map<Long, Long> threadIds = name2threadIds.get(key);
+                Map<Long, List<Long>> threadIds = name2threadIds.get(key);
                 if (threadIds != null) {
-                    threadIds.forEach((threadId, registrationId) ->
-                            cancelExpirationRenewal(key, threadId, registrationId));
+                    threadIds.forEach((threadId, registrationIds) ->
+                            cancelExpirationRenewal(key, threadId, registrationIds));
                 }
             }
         });

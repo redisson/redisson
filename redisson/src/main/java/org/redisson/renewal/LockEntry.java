@@ -15,10 +15,15 @@
  */
 package org.redisson.renewal;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -29,9 +34,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 public class LockEntry {
 
     final Queue<Long> threadsQueue = new ConcurrentLinkedQueue<>();
-    final Map<Long, Integer> threadId2counter = new ConcurrentHashMap<>();
+    // every acquire of a thread registers its hold under an id of its own, so the holds of a thread
+    // are its ids and a cancel names the ids it removes, which makes it idempotent
+    final Map<Long, Deque<Long>> threadId2registration = new ConcurrentHashMap<>();
     final Map<Long, String> threadId2lockName = new ConcurrentHashMap<>();
-    final Map<Long, Long> threadId2registration = new ConcurrentHashMap<>();
 
     LockEntry() {
         super();
@@ -42,25 +48,69 @@ public class LockEntry {
     }
 
     /**
-     * Returns the id of the thread's latest registration, or {@code 0} if the thread is not registered.
+     * Returns the ids of the holds of the thread, the oldest one first,
+     * or an empty list if the thread is not registered.
      */
-    public long getRegistrationId(long threadId) {
-        return threadId2registration.getOrDefault(threadId, 0L);
+    public List<Long> getRegistrationIds(long threadId) {
+        Deque<Long> ids = threadId2registration.get(threadId);
+        if (ids == null) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<>(ids);
     }
 
-    public boolean hasRegistration(long threadId, long registrationId) {
-        return threadId2registration.getOrDefault(threadId, -1L) == registrationId;
+    /**
+     * Returns the id of the hold the thread took last, or {@code null} if it is not registered.
+     */
+    public Long getNewestRegistrationId(long threadId) {
+        Deque<Long> ids = threadId2registration.get(threadId);
+        if (ids == null) {
+            return null;
+        }
+        return ids.peekLast();
     }
 
     public void addThreadId(long threadId, String lockName, long registrationId) {
-        threadId2counter.compute(threadId, (t, counter) -> {
-            counter = Optional.ofNullable(counter).orElse(0);
-            counter++;
-            threadsQueue.add(threadId);
-            return counter;
+        threadId2registration.compute(threadId, (t, ids) -> {
+            if (ids == null) {
+                ids = new ConcurrentLinkedDeque<>();
+                threadsQueue.add(threadId);
+            }
+            ids.add(registrationId);
+            return ids;
         });
         threadId2lockName.putIfAbsent(threadId, lockName);
-        threadId2registration.put(threadId, registrationId);
+    }
+
+    /**
+     * Removes exactly the given registrations. An id that the thread no longer holds removes
+     * nothing, so a cancel that is repeated, or arrives after the thread released and took the
+     * lock again, cannot remove another hold.
+     */
+    public void removeRegistrations(long threadId, Collection<Long> registrationIds) {
+        threadId2registration.computeIfPresent(threadId, (t, ids) -> {
+            ids.removeAll(registrationIds);
+            if (ids.isEmpty()) {
+                removeThread(threadId);
+                return null;
+            }
+            return ids;
+        });
+    }
+
+    public void removeThreadId(long threadId) {
+        if (threadId2registration.remove(threadId) != null) {
+            removeThread(threadId);
+        }
+    }
+
+    private void removeThread(long threadId) {
+        threadsQueue.removeIf(v -> v == threadId);
+        threadId2lockName.remove(threadId);
+        onThreadRemoved(threadId);
+    }
+
+    void onThreadRemoved(long threadId) {
     }
 
     public boolean hasNoThreads() {
@@ -69,19 +119,6 @@ public class LockEntry {
 
     public Long getFirstThreadId() {
         return threadsQueue.peek();
-    }
-
-    public void removeThreadId(long threadId) {
-        threadId2counter.computeIfPresent(threadId, (t, counter) -> {
-            counter--;
-            if (counter == 0) {
-                threadsQueue.removeIf(v-> v == threadId);
-                threadId2lockName.remove(threadId);
-                threadId2registration.remove(threadId);
-                return null;
-            }
-            return counter;
-        });
     }
 
 }

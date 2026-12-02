@@ -23,6 +23,7 @@ import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.function.LongSupplier;
 
 /**
  *
@@ -31,8 +32,8 @@ import java.util.concurrent.CompletionStage;
  */
 public class FastMultilockTask extends LockTask {
 
-    public FastMultilockTask(long internalLockLeaseTime, CommandAsyncExecutor executor) {
-        super(internalLockLeaseTime, executor, 1);
+    public FastMultilockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, LongSupplier registrationIdGenerator) {
+        super(internalLockLeaseTime, executor, 1, registrationIdGenerator);
     }
 
     @Override
@@ -42,7 +43,7 @@ public class FastMultilockTask extends LockTask {
 
     private ChunkExecution<Boolean> buildChunk(Iterator<String> iter, int chunkSize) {
         Map<String, Long> name2lockName = new HashMap<>();
-        Map<String, Long> name2registration = new HashMap<>();
+        Map<String, List<Long>> name2registration = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
         args.add(System.currentTimeMillis());
@@ -67,7 +68,9 @@ public class FastMultilockTask extends LockTask {
             args.add(entry.getLockName(threadId));
             args.addAll(entry.getFields());
             name2lockName.put(key, threadId);
-            name2registration.put(key, entry.getRegistrationId(threadId));
+            // the ids of the holds the renewal is computed for, so a "gone" result removes
+            // exactly those and a hold taken after it stays
+            name2registration.put(key, entry.getRegistrationIds(threadId));
         }
 
         // No valid entries found - signal completion

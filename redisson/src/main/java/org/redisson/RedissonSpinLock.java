@@ -180,8 +180,8 @@ public final class RedissonSpinLock extends RedissonBaseLock {
     }
 
     @Override
-    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
-        super.cancelExpirationRenewal(threadId, unlockResult);
+    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult, Long registrationId) {
+        super.cancelExpirationRenewal(threadId, unlockResult, registrationId);
         if (unlockResult == null || unlockResult) {
             internalLockLeaseTime = getServiceManager().getCfg().getLockWatchdogTimeout();
         }
