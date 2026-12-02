@@ -84,6 +84,7 @@ public class FailedConnectionDetector implements FailedNodeDetector {
     @Override
     public void onCommandFailed(Throwable cause) {
     }
+
     @Override
     public boolean isNodeFailed() {
         long failTime = firstFailTime.get();
