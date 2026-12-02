@@ -83,45 +83,38 @@ public final class LockRenewalScheduler {
         }
     }
 
-    public void cancelReadLockRenewal(String name, Long threadId) {
+    public void cancelReadLockRenewal(String name, Long threadId, Long registrationId) {
         ReadLockTask rtask = readLockReference.get();
         if (rtask != null) {
-            rtask.cancelExpirationRenewal(name, threadId);
+            cancel(rtask, name, threadId, registrationId);
         }
     }
 
-    public void cancelReadLockRenewal(String name, Long threadId, long registrationId) {
-        ReadLockTask rtask = readLockReference.get();
-        if (rtask != null) {
-            rtask.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
-        }
-    }
-
-    public void cancelFastMultilockRenewl(String name, Long threadId) {
+    public void cancelFastMultilockRenewl(String name, Long threadId, Long registrationId) {
         FastMultilockTask mtask = multilockReference.get();
         if (mtask != null) {
-            mtask.cancelExpirationRenewal(name, threadId);
+            cancel(mtask, name, threadId, registrationId);
         }
     }
 
-    public void cancelFastMultilockRenewl(String name, Long threadId, long registrationId) {
-        FastMultilockTask mtask = multilockReference.get();
-        if (mtask != null) {
-            mtask.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
-        }
-    }
-
-    public void cancelLockRenewal(String name, Long threadId) {
+    public void cancelLockRenewal(String name, Long threadId, Long registrationId) {
         LockTask task = reference.get();
         if (task != null) {
-            task.cancelExpirationRenewal(name, threadId);
+            cancel(task, name, threadId, registrationId);
         }
     }
 
-    public void cancelLockRenewal(String name, Long threadId, long registrationId) {
-        LockTask task = reference.get();
-        if (task != null) {
+    /**
+     * Cancels exactly the registration the operation read when it was started. A {@code null}
+     * registration removes nothing when the thread is named — it holds no registration, and the
+     * cancel must not touch the registration of another hold of the thread — and the whole
+     * entry when the thread is not named either (forceUnlock).
+     */
+    private static void cancel(RenewalTask task, String name, Long threadId, Long registrationId) {
+        if (registrationId != null) {
             task.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
+        } else if (threadId == null) {
+            task.cancelExpirationRenewal(name, null);
         }
     }
 
@@ -135,6 +128,29 @@ public final class LockRenewalScheduler {
 
     public Long getFastMultilockRegistrationId(String name, long threadId) {
         return getRegistrationId(multilockReference.get(), name, threadId);
+    }
+
+    public Long claimLockRegistrationId(String name, long threadId) {
+        return claimRegistrationId(reference.get(), name, threadId);
+    }
+
+    public Long claimReadLockRegistrationId(String name, long threadId) {
+        return claimRegistrationId(readLockReference.get(), name, threadId);
+    }
+
+    public Long claimFastMultilockRegistrationId(String name, long threadId) {
+        return claimRegistrationId(multilockReference.get(), name, threadId);
+    }
+
+    private Long claimRegistrationId(RenewalTask task, String name, long threadId) {
+        if (task == null) {
+            return null;
+        }
+        LockEntry entry = task.name2entry.get(name);
+        if (entry == null) {
+            return null;
+        }
+        return entry.claimNewestRegistrationId(threadId);
     }
 
     private Long getRegistrationId(RenewalTask task, String name, long threadId) {

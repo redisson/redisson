@@ -19,12 +19,15 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  *
@@ -38,6 +41,7 @@ public class LockEntry {
     // are its ids and a cancel names the ids it removes, which makes it idempotent
     final Map<Long, Deque<Long>> threadId2registration = new ConcurrentHashMap<>();
     final Map<Long, String> threadId2lockName = new ConcurrentHashMap<>();
+    private final Set<Long> claimedRegistrations = ConcurrentHashMap.newKeySet();
 
     LockEntry() {
         super();
@@ -70,6 +74,26 @@ public class LockEntry {
         return ids.peekLast();
     }
 
+    /**
+     * Claims the newest registration not already assigned to an unlock. The hold stays
+     * registered until the reply arrives, so a pending unlock does not stop its renewal.
+     */
+    public Long claimNewestRegistrationId(long threadId) {
+        AtomicReference<Long> claimed = new AtomicReference<>();
+        threadId2registration.computeIfPresent(threadId, (t, ids) -> {
+            Iterator<Long> iter = ids.descendingIterator();
+            while (iter.hasNext()) {
+                Long id = iter.next();
+                if (claimedRegistrations.add(id)) {
+                    claimed.set(id);
+                    break;
+                }
+            }
+            return ids;
+        });
+        return claimed.get();
+    }
+
     public void addThreadId(long threadId, String lockName, long registrationId) {
         threadId2registration.compute(threadId, (t, ids) -> {
             if (ids == null) {
@@ -90,18 +114,13 @@ public class LockEntry {
     public void removeRegistrations(long threadId, Collection<Long> registrationIds) {
         threadId2registration.computeIfPresent(threadId, (t, ids) -> {
             ids.removeAll(registrationIds);
+            claimedRegistrations.removeAll(registrationIds);
             if (ids.isEmpty()) {
                 removeThread(threadId);
                 return null;
             }
             return ids;
         });
-    }
-
-    public void removeThreadId(long threadId) {
-        if (threadId2registration.remove(threadId) != null) {
-            removeThread(threadId);
-        }
     }
 
     private void removeThread(long threadId) {

@@ -173,6 +173,48 @@ public class RenewalTaskTest {
     }
 
     @Test
+    public void fastMultilockResultCancelsHoldThatIsStillRegistered() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, ids::incrementAndGet);
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("lock:1:field"));
+        task.execute();
+
+        renewalReply.complete(false);
+
+        assertThat(task.name2entry).doesNotContainKey(NAME);
+    }
+
+    @Test
+    public void readLockIdNamesNoHoldOfTheLockTask() {
+        LockRenewalScheduler scheduler = new LockRenewalScheduler(executor);
+        scheduler.renewLock(NAME, THREAD_ID, "lock:1:write");
+        scheduler.renewReadLock(NAME, THREAD_ID, LOCK_NAME, NAME + ":{");
+
+        // what the unlock of a read lock does: its id is cancelled in both tasks
+        Long readId = scheduler.getReadLockRegistrationId(NAME, THREAD_ID);
+        scheduler.cancelLockRenewal(NAME, THREAD_ID, readId);
+        scheduler.cancelReadLockRenewal(NAME, THREAD_ID, readId);
+
+        // the write hold of the thread in the lock task keeps its renewal
+        assertThat(scheduler.isLockRenewed(NAME, THREAD_ID)).isTrue();
+    }
+
+    @Test
+    public void cancelWithoutARegistrationCancelsNothing() {
+        LockRenewalScheduler scheduler = new LockRenewalScheduler(executor);
+        scheduler.renewLock(NAME, THREAD_ID, LOCK_NAME);
+        scheduler.renewReadLock(NAME, THREAD_ID, LOCK_NAME, NAME + ":{");
+
+        // the unlock of a lock that is not registered — like a read lock taken with a lease
+        // inside a write-locked section — has no id to name; it must cancel nothing, not the
+        // registration of another hold of the thread
+        scheduler.cancelLockRenewal(NAME, THREAD_ID, null);
+        scheduler.cancelReadLockRenewal(NAME, THREAD_ID, null);
+
+        assertThat(scheduler.isLockRenewed(NAME, THREAD_ID)).isTrue();
+        assertThat(scheduler.getReadLockRegistrationId(NAME, THREAD_ID)).isNotNull();
+    }
+
+    @Test
     public void unlockCallbackDoesNotCancelHoldRetakenAfterTheRelease() {
         LockTask task = new LockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
         task.add(NAME, LOCK_NAME, THREAD_ID);

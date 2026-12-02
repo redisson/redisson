@@ -317,17 +317,13 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     }
 
     @Override
-    protected Long getRegistrationId(long threadId) {
-        return renewalScheduler.getFastMultilockRegistrationId(getRawName(), threadId);
+    protected Long claimRegistrationId(long threadId) {
+        return renewalScheduler.claimFastMultilockRegistrationId(getRawName(), threadId);
     }
 
     @Override
     protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult, Long registrationId) {
-        if (registrationId == null) {
-            renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId);
-        } else {
-            renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId, registrationId);
-        }
+        renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId, registrationId);
     }
 
     @Override

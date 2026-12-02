@@ -152,8 +152,8 @@ public class RedissonReadLock extends RedissonLock implements RLock {
     }
 
     @Override
-    protected Long getRegistrationId(long threadId) {
-        return renewalScheduler.getReadLockRegistrationId(getRawName(), threadId);
+    protected Long claimRegistrationId(long threadId) {
+        return renewalScheduler.claimReadLockRegistrationId(getRawName(), threadId);
     }
 
     @Override
@@ -161,11 +161,7 @@ public class RedissonReadLock extends RedissonLock implements RLock {
         // the id is read from the read lock renewal task, so in the lock task it names no hold
         // and cancels nothing there
         super.cancelExpirationRenewal(threadId, unlockResult, registrationId);
-        if (registrationId == null) {
-            renewalScheduler.cancelReadLockRenewal(getRawName(), threadId);
-        } else {
-            renewalScheduler.cancelReadLockRenewal(getRawName(), threadId, registrationId);
-        }
+        renewalScheduler.cancelReadLockRenewal(getRawName(), threadId, registrationId);
     }
 
     @Override

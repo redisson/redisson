@@ -28,6 +28,33 @@ public class RedissonReadWriteLockTest extends BaseConcurrentTest {
     private static final Logger log = LoggerFactory.getLogger(RedissonReadWriteLockTest.class);
 
     @Test
+    public void testReadUnlockKeepsWriteLockRenewal() {
+        RReadWriteLock rw = redisson.getReadWriteLock("test");
+        rw.writeLock().lock();
+        rw.readLock().lock();
+        rw.readLock().unlock();
+
+        // the unlock of the read lock cancels the registration of the read hold only,
+        // the write lock of the thread keeps its renewal
+        RedissonLock writeLock = (RedissonLock) rw.writeLock();
+        assertThat(writeLock.isExpirationRenewalScheduled(Thread.currentThread().getId())).isTrue();
+        rw.writeLock().unlock();
+    }
+
+    @Test
+    public void testReadUnlockWithLeaseKeepsWriteLockRenewal() {
+        RReadWriteLock rw = redisson.getReadWriteLock("test");
+        rw.writeLock().lock();
+        // a lock with a lease is not registered, so its unlock has nothing to cancel
+        rw.readLock().lock(10, TimeUnit.SECONDS);
+        rw.readLock().unlock();
+
+        RedissonLock writeLock = (RedissonLock) rw.writeLock();
+        assertThat(writeLock.isExpirationRenewalScheduled(Thread.currentThread().getId())).isTrue();
+        rw.writeLock().unlock();
+    }
+
+    @Test
     public void testReadLockExpiration() throws Exception{
         Thread thread1 = new Thread(() -> {
             RReadWriteLock rReadWriteLock = redisson.getReadWriteLock("test");
