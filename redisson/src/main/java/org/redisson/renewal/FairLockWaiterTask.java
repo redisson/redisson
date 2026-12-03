@@ -18,8 +18,6 @@ package org.redisson.renewal;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.command.CommandAsyncExecutor;
-import org.redisson.misc.AsyncChunkProcessor;
-import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -48,11 +46,7 @@ public class FairLockWaiterTask extends RenewalTask {
     }
 
     @Override
-    CompletionStage<Void> renew(Iterator<String> iter, int chunkSize) {
-        return AsyncChunkProcessor.processAll(iter, chunkSize, this::buildChunk);
-    }
-
-    private ChunkExecution<Void> buildChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize) {
         List<Object> args = new ArrayList<>();
 
         long deadline = System.currentTimeMillis() + internalLockLeaseTime;
@@ -94,7 +88,7 @@ public class FairLockWaiterTask extends RenewalTask {
 
         String firstName = keyPairs.get(0).toString();
 
-        CompletionStage<Void> f = executor.syncedEval(firstName, LongCodec.INSTANCE, RedisCommands.EVAL_VOID,
+        return executor.syncedEval(firstName, LongCodec.INSTANCE, RedisCommands.EVAL_VOID,
                         "local argIdx = 3 " +
                         "for i = 1, #KEYS, 2 do " +
                             "local count = tonumber(ARGV[argIdx]); " +
@@ -112,9 +106,6 @@ public class FairLockWaiterTask extends RenewalTask {
                         "end; ",
                 keyPairs,
                 args.toArray());
-
-        return new ChunkExecution<>(f, unused -> {
-        });
     }
 
     public void add(String rawName, String aliveSetName, String timeoutSetName, String lockName, long threadId) {

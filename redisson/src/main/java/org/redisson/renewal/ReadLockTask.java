@@ -19,8 +19,6 @@ import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.client.protocol.decoder.ContainsDecoder;
 import org.redisson.command.CommandAsyncExecutor;
-import org.redisson.misc.AsyncChunkProcessor;
-import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
@@ -38,11 +36,7 @@ public class ReadLockTask extends LockTask {
     }
 
     @Override
-    CompletionStage<Void> renew(Iterator<String> iter, int chunkSize) {
-        return AsyncChunkProcessor.processAll(iter, chunkSize, this::buildChunk);
-    }
-
-    private ChunkExecution<List<Object>> buildChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize) {
         Map<String, Map<Long, List<Long>>> name2threadIds = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
@@ -123,7 +117,7 @@ public class ReadLockTask extends LockTask {
                 keysArgs,
                 args.toArray());
 
-        return new ChunkExecution<>(f, existingNames -> {
+        return f.thenAccept(existingNames -> {
             keys.removeAll(existingNames);
             for (Object k : keys) {
                 String key = k.toString();

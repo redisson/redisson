@@ -18,7 +18,6 @@ package org.redisson.renewal;
 import io.netty.util.Timeout;
 import io.netty.util.TimerTask;
 import org.redisson.command.CommandAsyncExecutor;
-import org.redisson.misc.AsyncIteratorUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,11 +27,13 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * 
@@ -86,18 +87,74 @@ abstract class RenewalTask implements TimerTask {
         }
 
         if (!executor.getServiceManager().isClusterSetup()) {
-            return renew(name2entry.keySet().iterator(), chunkSize);
+            Iterator<String> names = name2entry.keySet().iterator();
+            return repeat(() -> renewChunk(names, chunkSize));
         }
 
-        return renewSlots(slot2names.values().iterator(), chunkSize);
+        // slot by slot: a chunk is one script, and the keys of a script must share a slot
+        Iterator<Set<String>> slots = slot2names.values().iterator();
+        return repeat(() -> {
+            if (!slots.hasNext()) {
+                return null;
+            }
+
+            Iterator<String> names = slots.next().iterator();
+            return repeat(() -> renewChunk(names, chunkSize));
+        });
     }
 
-    private CompletionStage<Void> renewSlots(Iterator<Set<String>> iter, int chunkSize) {
-        return AsyncIteratorUtils.forEachAsync(iter,
-                names -> renew(names.iterator(), chunkSize));
+    /**
+     * Renews the next names of the iterator, at most <code>chunkSize</code> of them, with one script.
+     * Names that have nothing to renew are skipped.
+     *
+     */
+    abstract CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize);
+
+    /**
+     * Calls the step again and again until it returns <code>null</code>.
+     * Each call waits for the stage of the previous one. The first failure ends the calls.
+     *
+     */
+    static CompletionStage<Void> repeat(Supplier<CompletionStage<Void>> step) {
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        repeat(step, result);
+        return result;
     }
 
-    abstract CompletionStage<Void> renew(Iterator<String> iter, int chunkSize);
+    private static void repeat(Supplier<CompletionStage<Void>> step, CompletableFuture<Void> result) {
+        try {
+            while (true) {
+                CompletionStage<Void> next = step.get();
+                if (next == null) {
+                    result.complete(null);
+                    return;
+                }
+
+                CompletableFuture<Void> stage = next.toCompletableFuture();
+                if (stage.isDone() && !stage.isCompletedExceptionally()) {
+                    continue;
+                }
+
+                // the stage is pending or has failed. A failed one runs this callback at once
+                stage.whenComplete((r, e) -> {
+                    if (e != null) {
+                        Throwable cause = e;
+                        if (e instanceof CompletionException && e.getCause() != null) {
+                            cause = e.getCause();
+                        }
+                        result.completeExceptionally(cause);
+                        return;
+                    }
+
+                    repeat(step, result);
+                });
+                return;
+            }
+        } catch (Exception e) {
+            // the step itself has thrown. Handled like a failed stage
+            result.completeExceptionally(e);
+        }
+    }
 
     /**
      * Cancels the hold the thread took last. The cancels that do not name a registration remove

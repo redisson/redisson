@@ -18,8 +18,6 @@ package org.redisson.renewal;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.command.CommandAsyncExecutor;
-import org.redisson.misc.AsyncChunkProcessor;
-import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
@@ -37,11 +35,7 @@ public class FastMultilockTask extends LockTask {
     }
 
     @Override
-    CompletionStage<Void> renew(Iterator<String> iter, int chunkSize) {
-        return AsyncChunkProcessor.processAll(iter, chunkSize, this::buildChunk);
-    }
-
-    private ChunkExecution<Boolean> buildChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize) {
         Map<String, Long> name2lockName = new HashMap<>();
         Map<String, List<Long>> name2registration = new HashMap<>();
         List<Object> args = new ArrayList<>();
@@ -108,7 +102,7 @@ public class FastMultilockTask extends LockTask {
                 Collections.singletonList(firstName),
                 args.toArray());
 
-        return new ChunkExecution<>(f, exists -> {
+        return f.thenAccept(exists -> {
             if (!exists) {
                 cancelExpirationRenewal(firstName, name2lockName.get(firstName), name2registration.get(firstName));
             }

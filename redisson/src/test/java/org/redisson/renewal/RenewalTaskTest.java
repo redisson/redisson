@@ -14,6 +14,7 @@ import org.redisson.config.Config;
 import org.redisson.connection.ServiceManager;
 import org.redisson.misc.CompletableFutureWrapper;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 public class RenewalTaskTest {
 
@@ -249,6 +251,25 @@ public class RenewalTaskTest {
 
         // the outer hold keeps its renewal
         assertThat(task.name2entry.get(NAME).getRegistrationIds(THREAD_ID)).hasSize(1);
+    }
+
+    @Test
+    public void roundEndsWhenChunkTakesNoName() {
+        // with a batch size of 0 a chunk takes no name, so the names are never used up.
+        // The round must end all the same, and not ask for the next chunk forever
+        LockTask lockTask = new LockTask(LEASE_TIME, executor, 0, ids::incrementAndGet);
+        lockTask.add(NAME, LOCK_NAME, THREAD_ID);
+        ReadLockTask readLockTask = new ReadLockTask(LEASE_TIME, executor, 0, ids::incrementAndGet);
+        readLockTask.add(NAME, LOCK_NAME, THREAD_ID, NAME + ":{");
+        FairLockWaiterTask waiterTask = new FairLockWaiterTask(LEASE_TIME, executor, 0, ids::incrementAndGet);
+        waiterTask.add(NAME, NAME + ":alive", NAME + ":timeout", LOCK_NAME, THREAD_ID);
+
+        for (RenewalTask task : Arrays.asList(lockTask, readLockTask, waiterTask)) {
+            CompletableFuture<Void> round = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> task.execute().toCompletableFuture());
+
+            assertThat(round).isCompleted();
+        }
     }
 
 }
