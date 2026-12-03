@@ -24,6 +24,7 @@ import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.function.LongSupplier;
 
 /**
  *
@@ -32,8 +33,8 @@ import java.util.concurrent.CompletionStage;
  */
 public class ReadLockTask extends LockTask {
 
-    public ReadLockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize) {
-        super(internalLockLeaseTime, executor, chunkSize);
+    public ReadLockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize, LongSupplier registrationIdGenerator) {
+        super(internalLockLeaseTime, executor, chunkSize, registrationIdGenerator);
     }
 
     @Override
@@ -42,7 +43,7 @@ public class ReadLockTask extends LockTask {
     }
 
     private ChunkExecution<List<Object>> buildChunk(Iterator<String> iter, int chunkSize) {
-        Map<String, List<Long>> name2threadIds = new HashMap<>();
+        Map<String, Map<Long, List<Long>>> name2threadIds = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
 
@@ -77,7 +78,12 @@ public class ReadLockTask extends LockTask {
             args.add(lockNames.size());
             args.addAll(lockNames);
 
-            List<Long> threadIds = new ArrayList<>(snapshot.keySet());
+            Map<Long, List<Long>> threadIds = new LinkedHashMap<>();
+            for (Long id : snapshot.keySet()) {
+                // the ids of the holds the renewal is computed for, so a "gone" result removes
+                // exactly those and a hold taken after it stays
+                threadIds.put(id, entry.getRegistrationIds(id));
+            }
             name2threadIds.put(key, threadIds);
         }
 
@@ -121,11 +127,10 @@ public class ReadLockTask extends LockTask {
             keys.removeAll(existingNames);
             for (Object k : keys) {
                 String key = k.toString();
-                List<Long> threadIds = name2threadIds.get(key);
+                Map<Long, List<Long>> threadIds = name2threadIds.get(key);
                 if (threadIds != null) {
-                    for (Long threadId : threadIds) {
-                        cancelExpirationRenewal(key, threadId);
-                    }
+                    threadIds.forEach((threadId, registrationIds) ->
+                            cancelExpirationRenewal(key, threadId, registrationIds));
                 }
             }
         });
@@ -135,11 +140,11 @@ public class ReadLockTask extends LockTask {
         addSlotName(rawName);
 
         ReadLockEntry entry = new ReadLockEntry();
-        entry.addThreadId(threadId, lockName, keyPrefix);
+        entry.addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
 
         ReadLockEntry oldEntry = (ReadLockEntry) name2entry.putIfAbsent(rawName, entry);
         if (oldEntry != null) {
-            oldEntry.addThreadId(threadId, lockName, keyPrefix);
+            oldEntry.addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
         } else {
             schedule();
         }

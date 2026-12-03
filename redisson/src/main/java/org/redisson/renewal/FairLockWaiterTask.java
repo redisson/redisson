@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.function.LongSupplier;
 
 /**
  * Watchdog for the threads that wait in a fair lock queue.
@@ -42,8 +43,8 @@ import java.util.concurrent.CompletionStage;
  */
 public class FairLockWaiterTask extends RenewalTask {
 
-    public FairLockWaiterTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize) {
-        super(internalLockLeaseTime, executor, chunkSize);
+    public FairLockWaiterTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize, LongSupplier registrationIdGenerator) {
+        super(internalLockLeaseTime, executor, chunkSize, registrationIdGenerator);
     }
 
     @Override
@@ -118,7 +119,7 @@ public class FairLockWaiterTask extends RenewalTask {
 
     public void add(String rawName, String aliveSetName, String timeoutSetName, String lockName, long threadId) {
         FairLockWaiterEntry entry = new FairLockWaiterEntry(aliveSetName, timeoutSetName);
-        entry.addThreadId(threadId, lockName);
+        entry.addThreadId(threadId, lockName, nextRegistrationId());
 
         add(rawName, lockName, threadId, entry);
     }

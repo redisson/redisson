@@ -22,6 +22,7 @@ import org.redisson.misc.AsyncIteratorUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
@@ -31,6 +32,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
 /**
  * 
@@ -51,6 +53,16 @@ abstract class RenewalTask implements TimerTask {
     final long internalLockLeaseTime;
     final int chunkSize;
 
+    final LongSupplier registrationIdGenerator;
+
+    // Every acquire registers its hold under an id of its own, so a cancel names the registration
+    // it removes (see cancelExpirationRenewal). The ids come from one counter of the scheduler:
+    // a read lock cancels in the lock and in the read lock renewal task, so an id must not name
+    // a hold of the other task.
+    long nextRegistrationId() {
+        return registrationIdGenerator.getAsLong();
+    }
+
     public void schedule() {
         if (!scheduled.compareAndSet(false, true)) {
             return;
@@ -61,10 +73,11 @@ abstract class RenewalTask implements TimerTask {
     }
 
     RenewalTask(long internalLockLeaseTime,
-                    CommandAsyncExecutor executor, int chunkSize) {
+                    CommandAsyncExecutor executor, int chunkSize, LongSupplier registrationIdGenerator) {
         this.executor = executor;
         this.internalLockLeaseTime = internalLockLeaseTime;
         this.chunkSize = chunkSize;
+        this.registrationIdGenerator = registrationIdGenerator;
     }
 
     final CompletionStage<Void> execute() {
@@ -86,6 +99,10 @@ abstract class RenewalTask implements TimerTask {
 
     abstract CompletionStage<Void> renew(Iterator<String> iter, int chunkSize);
 
+    /**
+     * Cancels the hold the thread took last. The cancels that do not name a registration remove
+     * that one, or the whole entry when no thread is named either (forceUnlock).
+     */
     void cancelExpirationRenewal(String name, Long threadId) {
         name2entry.compute(name, (unused, task) -> {
             if (task == null) {
@@ -93,24 +110,51 @@ abstract class RenewalTask implements TimerTask {
             }
 
             if (threadId != null) {
-                task.removeThreadId(threadId);
+                Long newestId = task.getNewestRegistrationId(threadId);
+                if (newestId != null) {
+                    task.removeRegistrations(threadId, Collections.singletonList(newestId));
+                }
             }
 
             if (threadId == null || task.hasNoThreads()) {
-                if (executor.getServiceManager().isClusterSetup()) {
-                    int slot = executor.getConnectionManager().calcSlot(name);
-                    slot2names.computeIfPresent(slot, (k, v) -> {
-                        v.remove(name);
-                        if (v.isEmpty()) {
-                            return null;
-                        }
-                        return v;
-                    });
-                }
+                removeSlotName(name);
                 return null;
             }
             return task;
         });
+    }
+
+    /**
+     * Cancels exactly the registrations the renewal was computed for. A result that arrives after
+     * the thread released and took the lock again removes nothing, so it cannot cancel the new hold.
+     */
+    void cancelExpirationRenewal(String name, Long threadId, Collection<Long> registrationIds) {
+        name2entry.compute(name, (unused, task) -> {
+            if (task == null) {
+                return null;
+            }
+
+            task.removeRegistrations(threadId, registrationIds);
+
+            if (task.hasNoThreads()) {
+                removeSlotName(name);
+                return null;
+            }
+            return task;
+        });
+    }
+
+    private void removeSlotName(String name) {
+        if (executor.getServiceManager().isClusterSetup()) {
+            int slot = executor.getConnectionManager().calcSlot(name);
+            slot2names.computeIfPresent(slot, (k, v) -> {
+                v.remove(name);
+                if (v.isEmpty()) {
+                    return null;
+                }
+                return v;
+            });
+        }
     }
 
     final void add(String rawName, String lockName, long threadId, LockEntry entry) {
@@ -119,7 +163,7 @@ abstract class RenewalTask implements TimerTask {
 
             LockEntry returnEntry = entry;
             if (oldEntry != null) {
-                oldEntry.addThreadId(threadId, lockName);
+                oldEntry.addThreadId(threadId, lockName, nextRegistrationId());
                 returnEntry = oldEntry;
             }
             return returnEntry;
