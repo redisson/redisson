@@ -17,11 +17,14 @@ package org.redisson.spring.cache;
 
 import org.junit.jupiter.api.Test;
 import org.redisson.api.map.event.MapEntryListener;
+import org.yaml.snakeyaml.composer.ComposerException;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  *
@@ -118,6 +121,30 @@ public class CacheConfigSupportTest {
                 .containsKeys("cache1", "cache2");
         assertThat(result.get("cache1").getTTL()).isEqualTo(1000000);
         assertThat(result.get("cache2").getTTL()).isEqualTo(2000000);
+    }
+
+    @Test
+    void testVerbatimArbitraryClassTagRejected() throws IOException {
+        File probe = new File("target/pr7441-verify");
+        probe.delete();
+
+        String yaml = "myCache: !<java.io.FileOutputStream> [\"" + probe.getAbsolutePath() + "\"]\n";
+
+        assertThatThrownBy(() -> cacheConfigSupport.fromYAML(yaml))
+                .isInstanceOf(ComposerException.class)
+                .hasMessageContaining("Global tag is not allowed");
+
+        assertThat(probe.exists()).isFalse();
+        probe.delete();
+    }
+
+    @Test
+    void testVerbatimArbitraryClassTagWithDollarRejected() {
+        String yaml = "myCache: !<java.io.FileOutputStream$X> []\n";
+
+        assertThatThrownBy(() -> cacheConfigSupport.fromYAML(yaml))
+                .isInstanceOf(ComposerException.class)
+                .hasMessageContaining("Global tag is not allowed");
     }
 
 }
