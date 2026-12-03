@@ -3,6 +3,7 @@ package org.redisson;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.redisson.api.RFuture;
 import org.redisson.api.RLock;
 import org.redisson.api.RMap;
 import org.redisson.api.RedissonClient;
@@ -601,6 +602,23 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
         });
 
         Assertions.assertEquals(iterations, lockedCounter.get());
+    }
+
+    @Test
+    public void testCancelledTryLockAsyncPassesTheUnlockMessageOn() throws Exception {
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        assertThat(lock.tryLockAsync(0, -1, TimeUnit.MILLISECONDS, 1001L).get()).isTrue();
+
+        RFuture<Boolean> waiter1 = lock.tryLockAsync(10, 30, TimeUnit.SECONDS, 1002L);
+        Thread.sleep(300);
+        RFuture<Boolean> waiter2 = lock.tryLockAsync(10, 30, TimeUnit.SECONDS, 1003L);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        lock.unlockAsync(1001L).get();
+
+        assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+        lock.unlockAsync(1003L).get();
     }
 
 
