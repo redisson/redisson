@@ -171,11 +171,13 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             } else {
                 AtomicBoolean executed = new AtomicBoolean();
                 AtomicReference<Timeout> futureRef = new AtomicReference<>();
+                // The listener is in the entry until it is polled or the timeout removes it, and only the
+                // one that took it out continues. A polled listener always continues then, also when the
+                // timeout has fired meanwhile: that timeout finds the listener gone and does nothing
                 Runnable listener = () -> {
                     executed.set(true);
-                    if (futureRef.get() != null && !futureRef.get().cancel()) {
-                        entry.getLatch().release();
-                        return;
+                    if (futureRef.get() != null) {
+                        futureRef.get().cancel();
                     }
                     long elapsed = System.currentTimeMillis() - current;
                     time.addAndGet(-elapsed);
