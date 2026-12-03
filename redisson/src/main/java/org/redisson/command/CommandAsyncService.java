@@ -811,18 +811,35 @@ public class CommandAsyncService implements CommandAsyncExecutor {
 
     private <V, R> void executeCommand(boolean readOnlyMode, NodeSource source, Codec codec, RedisCommand<V> cmnd,
                                        Object[] params, boolean ignoreRedirect, boolean noRetry, CompletableFuture<R> mainPromise) {
+        CompletableFuture<R> commandPromise = mainPromise;
         if (!readOnlyMode && getServiceManager().hasCachingInstances()) {
-            Arrays.stream(params)
+            String name = Arrays.stream(params)
                     .filter(r -> r instanceof String)
                     .map(m -> (String) m)
                     .findFirst()
-                    .ifPresent(name -> {
-                        mainPromise.thenAccept(r -> {
-                            getServiceManager().evictClientSideCaching(name);
-                        });
-                    });
+                    .orElse(null);
+            if (name != null) {
+                CompletableFuture<R> promise = new CompletableFuture<>();
+                mainPromise.whenComplete((r, e) -> {
+                    if (e != null) {
+                        promise.completeExceptionally(e);
+                    }
+                });
+                promise.whenComplete((r, e) -> {
+                    if (e != null) {
+                        mainPromise.completeExceptionally(e);
+                        return;
+                    }
+                    try {
+                        getServiceManager().evictClientSideCaching(name);
+                    } finally {
+                        mainPromise.complete(r);
+                    }
+                });
+                commandPromise = promise;
+            }
         }
-        RedisExecutor<V, R> executor = new RedisExecutor<>(readOnlyMode, source, codec, cmnd, params, mainPromise,
+        RedisExecutor<V, R> executor = new RedisExecutor<>(readOnlyMode, source, codec, cmnd, params, commandPromise,
                                                             ignoreRedirect, connectionManager, objectBuilder, referenceType, noRetry,
                                                             retryAttempts, retryDelay, responseTimeout, trackChanges, readMode);
         executor.execute();

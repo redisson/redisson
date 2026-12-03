@@ -14,6 +14,16 @@ Available for [RBucket](data-and-services/objects.md/#object-holder), [RStream](
 
 RClientSideCaching object is stateful and each instance creates own cache.
 
+Objects created through `RClientSideCaching` read data from master nodes regardless of the [readMode](configuration.md) setting. Valkey or Redis sends an invalidation message only for the data read through a connection with client tracking enabled, and only the node which served the read sends it. `RClientSideCaching` enables client tracking on master nodes only, so data read from a slave node would stay in the cache after it has been changed.
+
+As a result:
+
+* Only data which isn't cached yet is read from a master node. Cached data is returned without a request to the server.
+* The `readMode` setting still applies to objects created through `RedissonClient`.
+* Data which isn't cached yet can't be read while its master node is unavailable, even if slave nodes are available.
+
+Changes made through other Redisson instances or other clients evict the cached data once the invalidation message arrives. The message is sent asynchronously, so a read operation executed right after such a change may still return the previous value.
+
 Code usage example:
 ```java
 RClientSideCaching csc = redisson.getClientSideCaching(ClientSideCachingOptions.defaults());
