@@ -2,6 +2,8 @@ package org.redisson.pubsub;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.RedissonLockEntry;
 
 import java.util.ArrayList;
@@ -74,6 +76,17 @@ public class SemaphorePubSubTest {
 
         assertThat(woken).containsExactly(0, 1);
         assertThat(entry.getLatch().availablePermits()).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1, -3})
+    public void testMessageWithoutFreePermitsWakesNobody(long permits) {
+        RedissonLockEntry entry = subscribe(3, 2);
+
+        pubSub.onMessage(entry, permits);
+
+        assertThat(woken).isEmpty();
+        assertThat(entry.getLatch().availablePermits()).isZero();
     }
 
     @Test

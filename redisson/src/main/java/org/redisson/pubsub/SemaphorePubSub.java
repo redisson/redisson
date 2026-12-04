@@ -38,6 +38,10 @@ public class SemaphorePubSub extends PublishSubscribe<RedissonLockEntry> {
     @Override
     protected void onMessage(RedissonLockEntry value, Long message) {
         int wakeUps = Math.min(value.acquired(), message.intValue());
+        if (wakeUps <= 0) {
+            return;
+        }
+
         for (int i = 0; i < wakeUps; i++) {
             value.tryRunListener();
         }
