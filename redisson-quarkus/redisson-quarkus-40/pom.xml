@@ -1,0 +1,43 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.redisson</groupId>
+        <artifactId>redisson-quarkus</artifactId>
+        <version>4.8.1-SNAPSHOT</version>
+        <relativePath>../</relativePath>
+    </parent>
+
+    <artifactId>redisson-quarkus-40-parent</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Redisson Quarkus v4.x.x integration with Valkey and Redis</name>
+
+    <modules>
+        <module>cdi</module>
+        <module>cache</module>
+    </modules>
+
+     <properties>
+       <quarkus.version>4.0.1</quarkus.version>
+       <quarkus.plugin.version>4.0.1</quarkus.plugin.version>
+       <!-- Quarkus 4 runs on Java 21 or later -->
+       <maven.compiler.source>21</maven.compiler.source>
+       <maven.compiler.target>21</maven.compiler.target>
+       <maven.compiler.release>21</maven.compiler.release>
+     </properties>
+
+     <dependencyManagement>
+       <dependencies>
+         <!-- also manages the test stack: JUnit, Testcontainers and docker-java -->
+         <dependency>
+           <groupId>io.quarkus</groupId>
+           <artifactId>quarkus-bom</artifactId>
+           <version>${quarkus.version}</version>
+           <type>pom</type>
+           <scope>import</scope>
+         </dependency>
+        </dependencies>
+     </dependencyManagement>
+
+</project>

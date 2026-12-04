@@ -144,7 +144,7 @@ micronaut:
 
 Redisson integrates with [Quarkus](https://quarkus.io/) framework and implements [Quarkus Cache](cache-api-implementations.md/#quarkus-cache).  
 
-Supports Quarkus 1.6.x - 3.x.x
+Supports Quarkus 1.6.x - 4.x.x
 
 ??? note "Native image with RemoteService. Click to expand"
     To use RemoteService in native image add **dynamic-proxy.json** and **reflection-config.json** files in `quarkus.native.additional-build-args` setting.
@@ -190,8 +190,10 @@ Supports Quarkus 1.6.x - 3.x.x
             <artifactId>redisson-quarkus-20</artifactId>
             <!-- for Quarkus v3.x.x - v3.29.x -->
             <artifactId>redisson-quarkus-30</artifactId>
-            <!-- for Quarkus v3.30.x+ -->
+            <!-- for Quarkus v3.30.x - v3.x.x -->
             <artifactId>redisson-quarkus-33</artifactId>
+            <!-- for Quarkus v4.x.x -->
+            <artifactId>redisson-quarkus-40</artifactId>
             <version>xVERSIONx</version>
         </dependency>
         ```
@@ -204,9 +206,11 @@ Supports Quarkus 1.6.x - 3.x.x
         // for Quarkus v2.x.x
         compile 'org.redisson:redisson-quarkus-20:xVERSIONx'
         // for Quarkus v3.x.x - v3.29.x
-        compile 'pro.redisson:redisson-quarkus-30:xVERSIONx'
-        // for Quarkus v3.30.x+
-        compile 'pro.redisson:redisson-quarkus-33:xVERSIONx'
+        compile 'org.redisson:redisson-quarkus-30:xVERSIONx'
+        // for Quarkus v3.30.x - v3.x.x
+        compile 'org.redisson:redisson-quarkus-33:xVERSIONx'
+        // for Quarkus v4.x.x
+        compile 'org.redisson:redisson-quarkus-40:xVERSIONx'
         ```
 
 
@@ -223,8 +227,10 @@ Supports Quarkus 1.6.x - 3.x.x
             <artifactId>redisson-quarkus-20</artifactId>
             <!-- for Quarkus v3.x.x - v3.29.x -->
             <artifactId>redisson-quarkus-30</artifactId>
-            <!-- for Quarkus v3.30.x+ -->
+            <!-- for Quarkus v3.30.x - v3.x.x -->
             <artifactId>redisson-quarkus-33</artifactId>
+            <!-- for Quarkus v4.x.x -->
+            <artifactId>redisson-quarkus-40</artifactId>
             <version>xVERSIONx</version>
         </dependency>
         ```
@@ -238,8 +244,10 @@ Supports Quarkus 1.6.x - 3.x.x
         compile 'pro.redisson:redisson-quarkus-20:xVERSIONx'
         // for Quarkus v3.x.x - v3.29.x
         compile 'pro.redisson:redisson-quarkus-30:xVERSIONx'
-        // for Quarkus v3.30.x+
+        // for Quarkus v3.30.x - v3.x.x
         compile 'pro.redisson:redisson-quarkus-33:xVERSIONx'
+        // for Quarkus v4.x.x
+        compile 'pro.redisson:redisson-quarkus-40:xVERSIONx'
         ```
 
         [License key configuration](configuration.md/#license-key-configuration)

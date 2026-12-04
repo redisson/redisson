@@ -1338,8 +1338,12 @@ Redisson provides various [Quarkus Cache](https://quarkus.io/guides/cache) imple
         ```xml  
         <dependency>
             <groupId>org.redisson</groupId>
-            <!-- for Quarkus v3.x.x -->
+            <!-- for Quarkus v3.x.x - v3.29.x -->
             <artifactId>redisson-quarkus-30-cache</artifactId>
+            <!-- for Quarkus v3.30.x - v3.x.x -->
+            <artifactId>redisson-quarkus-33-cache</artifactId>
+            <!-- for Quarkus v4.x.x -->
+            <artifactId>redisson-quarkus-40-cache</artifactId>
             <version>xVERSIONx</version>
         </dependency>
         ```
@@ -1347,8 +1351,12 @@ Redisson provides various [Quarkus Cache](https://quarkus.io/guides/cache) imple
         Gradle
 
         ```groovy
-        // for Quarkus v3.x.x
+        // for Quarkus v3.x.x - v3.29.x
         compile 'org.redisson:redisson-quarkus-30-cache:xVERSIONx'
+        // for Quarkus v3.30.x - v3.x.x
+        compile 'org.redisson:redisson-quarkus-33-cache:xVERSIONx'
+        // for Quarkus v4.x.x
+        compile 'org.redisson:redisson-quarkus-40-cache:xVERSIONx'
         ```
 
     -   **Redisson PRO**
@@ -1358,8 +1366,12 @@ Redisson provides various [Quarkus Cache](https://quarkus.io/guides/cache) imple
         ```xml  
         <dependency>
             <groupId>pro.redisson</groupId>
-            <!-- for Quarkus v3.x.x -->
+            <!-- for Quarkus v3.x.x - v3.29.x -->
             <artifactId>redisson-quarkus-30-cache</artifactId>
+            <!-- for Quarkus v3.30.x - v3.x.x -->
+            <artifactId>redisson-quarkus-33-cache</artifactId>
+            <!-- for Quarkus v4.x.x -->
+            <artifactId>redisson-quarkus-40-cache</artifactId>
             <version>xVERSIONx</version>
         </dependency>
         ```
@@ -1367,8 +1379,12 @@ Redisson provides various [Quarkus Cache](https://quarkus.io/guides/cache) imple
         Gradle
 
         ```groovy
-        // for Quarkus v3.x.x
+        // for Quarkus v3.x.x - v3.29.x
         compile 'pro.redisson:redisson-quarkus-30-cache:xVERSIONx'
+        // for Quarkus v3.30.x - v3.x.x
+        compile 'pro.redisson:redisson-quarkus-33-cache:xVERSIONx'
+        // for Quarkus v4.x.x
+        compile 'pro.redisson:redisson-quarkus-40-cache:xVERSIONx'
         ```
 
     </div>

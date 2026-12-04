@@ -18,6 +18,7 @@
         <module>redisson-quarkus-20</module>
         <module>redisson-quarkus-30</module>
         <module>redisson-quarkus-33</module>
+        <module>redisson-quarkus-40</module>
     </modules>
 
      <properties>
