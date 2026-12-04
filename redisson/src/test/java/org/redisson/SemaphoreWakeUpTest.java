@@ -27,8 +27,8 @@ import java.util.function.Function;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A release message wakes one waiter of a RSemaphore. A waiter whose wait is over passes the message
- * on to the next waiter. Needs no Redis.
+ * A release message wakes one waiter of a RSemaphore for each permit it carries. A waiter whose wait is
+ * over passes its wake-up on to the next waiter. Needs no Redis.
  */
 public class SemaphoreWakeUpTest {
 

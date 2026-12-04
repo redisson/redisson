@@ -428,4 +428,52 @@ public class RedissonSemaphoreTest extends BaseConcurrentTest {
         s.release();
     }
 
+    @Test
+    public void testReleaseOfTwoPermitsWakesTwoAsyncWaiters() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(2);
+        s.acquire(2);
+
+        RFuture<Void> waiter1 = s.acquireAsync(1);
+        RFuture<Void> waiter2 = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        s.release(2);
+
+        try {
+            waiter1.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+        s.release(2);
+    }
+
+    @Test
+    public void testAddPermitsWakesAnAsyncWaiterForEachPermit() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(0);
+
+        RFuture<Boolean> waiter1 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        RFuture<Boolean> waiter2 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        RFuture<Boolean> waiter3 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        s.addPermits(3);
+
+        try {
+            assertThat(waiter1.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(waiter3.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+            waiter3.cancel(false);
+        }
+        s.release(3);
+    }
+
 }

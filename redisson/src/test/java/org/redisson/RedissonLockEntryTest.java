@@ -11,8 +11,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A pub/sub message runs one listener of the entry. A listener that didn't need the message passes
- * it on to the next one. Needs no Redis.
+ * A wake-up of a pub/sub message runs one listener of the entry. A listener that didn't need the
+ * wake-up passes it on to the next one. Needs no Redis.
  */
 public class RedissonLockEntryTest {
 

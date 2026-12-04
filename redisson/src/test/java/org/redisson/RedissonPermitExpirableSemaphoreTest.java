@@ -704,4 +704,30 @@ public class RedissonPermitExpirableSemaphoreTest extends BaseConcurrentTest {
         assertThat(ids).isNotEmpty();
         s.release(ids);
     }
+
+    @Test
+    public void testReleaseOfTwoPermitsWakesTwoAsyncWaiters() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(2);
+        List<String> ids = s.acquire(2);
+
+        RFuture<List<String>> waiter1 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        RFuture<List<String>> waiter2 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        Thread.sleep(300);
+
+        s.release(ids);
+
+        try {
+            List<String> ids1 = waiter1.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            List<String> ids2 = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(ids1).isNotEmpty();
+            assertThat(ids2).isNotEmpty();
+            s.release(ids1);
+            s.release(ids2);
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+    }
 }
