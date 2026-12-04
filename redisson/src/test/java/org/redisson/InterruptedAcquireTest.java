@@ -1,5 +1,6 @@
 package org.redisson;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.util.Timeout;
 import io.netty.util.TimerTask;
 import mockit.Mock;
@@ -10,6 +11,7 @@ import org.redisson.api.RFuture;
 import org.redisson.api.LockOptions;
 import org.redisson.client.RedisException;
 import org.redisson.client.codec.Codec;
+import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.config.Config;
@@ -20,6 +22,8 @@ import org.redisson.misc.CompletableFutureWrapper;
 import org.redisson.pubsub.PublishSubscribeService;
 import org.redisson.renewal.LockRenewalScheduler;
 
+import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -67,8 +71,12 @@ public class InterruptedAcquireTest {
                 return new Config();
             }
 
+            // the fast multilock encodes its members with the codec of the lock
             @Mock
             public Codec getCodec(Codec codec) {
+                if (codec == null) {
+                    return StringCodec.INSTANCE;
+                }
                 return codec;
             }
 
@@ -112,6 +120,20 @@ public class InterruptedAcquireTest {
                 return (RFuture<T>) new CompletableFutureWrapper<>(reply);
             }
 
+            // the fast multilock sends its acquisition scripts with this method
+            @Mock
+            @SuppressWarnings("unchecked")
+            public <T> RFuture<T> syncedEval(String key, Codec codec, RedisCommand<T> returnType,
+                                             String script, List<Object> keys, Object... params) {
+                scriptSent.countDown();
+                return (RFuture<T>) new CompletableFutureWrapper<>(reply);
+            }
+
+            @Mock
+            public ByteBuf encode(Codec codec, Object value) throws IOException {
+                return codec.getValueEncoder().encode(value);
+            }
+
             @Mock
             public <T> CompletionStage<T> handleNoSync(CompletionStage<T> stage,
                                                        Function<Throwable, CompletionStage<?>> supplier) {
@@ -140,6 +162,15 @@ public class InterruptedAcquireTest {
 
     private RedissonSpinLock spinLock() {
         return new RedissonSpinLock(executor, "lock", LockOptions.defaults());
+    }
+
+    private RedissonFasterMultiLock multiLock() {
+        return new RedissonFasterMultiLock(executor, "lock", Collections.singletonList("member"));
+    }
+
+    // the fast multilock is renewed by a task of its own
+    private boolean isRenewed(RedissonFasterMultiLock lock, long threadId) {
+        return lock.renewalScheduler.getFastMultilockRegistrationId(lock.getRawName(), threadId) != null;
     }
 
     @Test
@@ -239,6 +270,93 @@ public class InterruptedAcquireTest {
 
         assertThat(lock.tryLockAsync().toCompletableFuture().join()).isTrue();
         assertThat(lock.isExpirationRenewalScheduled(Thread.currentThread().getId())).isTrue();
+    }
+
+    @Test
+    public void testInterruptedMultiLockTryLockDoesNotRenewTheLock() throws Exception {
+        RedissonFasterMultiLock lock = multiLock();
+
+        Thread thread = interruptedWhileWaitingForReply(lock::tryLock);
+
+        // Redis has acquired the lock for that thread.
+        reply.complete(true);
+
+        assertThat(isRenewed(lock, thread.getId())).isFalse();
+    }
+
+    @Test
+    public void testInterruptedMultiLockLockDoesNotRenewTheLock() throws Exception {
+        RedissonFasterMultiLock lock = multiLock();
+
+        Thread thread = interruptedWhileWaitingForReply(lock::lock);
+
+        // Redis has acquired the lock for that thread. The decoder of EVAL_LONG leaves a null reply as it is.
+        reply.complete(null);
+
+        assertThat(isRenewed(lock, thread.getId())).isFalse();
+    }
+
+    @Test
+    public void testMultiLockTryLockRenewsTheLock() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(true);
+
+        assertThat(lock.tryLock()).isTrue();
+        assertThat(isRenewed(lock, Thread.currentThread().getId())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockTryLockDoesNotRenewALockItDidNotGet() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(false);
+
+        assertThat(lock.tryLock()).isFalse();
+        assertThat(isRenewed(lock, Thread.currentThread().getId())).isFalse();
+    }
+
+    @Test
+    public void testMultiLockLockRenewsTheLock() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(null);
+
+        lock.lock();
+        assertThat(isRenewed(lock, Thread.currentThread().getId())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockLockWithLeaseTimeIsNotRenewed() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(null);
+
+        lock.lock(10, TimeUnit.SECONDS);
+        assertThat(isRenewed(lock, Thread.currentThread().getId())).isFalse();
+    }
+
+    @Test
+    public void testMultiLockAsyncTryLockRenewsTheLock() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(true);
+
+        assertThat(lock.tryLockAsync().toCompletableFuture().join()).isTrue();
+        assertThat(isRenewed(lock, Thread.currentThread().getId())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockAsyncTryLockOfThreadIdRenewsTheLock() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(true);
+
+        assertThat(lock.tryLockAsync(99).toCompletableFuture().join()).isTrue();
+        assertThat(isRenewed(lock, 99)).isTrue();
+    }
+
+    @Test
+    public void testMultiLockAsyncLockRenewsTheLock() {
+        RedissonFasterMultiLock lock = multiLock();
+        reply.complete(null);
+
+        lock.lockAsync().toCompletableFuture().join();
+        assertThat(isRenewed(lock, Thread.currentThread().getId())).isTrue();
     }
 
     // Runs the acquisition on a thread and interrupts it after the script was sent and before its reply arrived.
