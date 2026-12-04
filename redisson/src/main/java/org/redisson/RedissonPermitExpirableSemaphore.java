@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -200,32 +201,15 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             if (entry.getLatch().tryAcquire()) {
                 tryAcquireAsync(time, permits, entry, result, leaseTime, timeUnit);
             } else {
-                AtomicReference<Timeout> waitTimeoutFutureRef = new AtomicReference<>();
-
-                Timeout scheduledFuture;
-                if (nearestTimeout != null) {
-                    scheduledFuture = getServiceManager().newTimeout(timeout -> {
-                        if (waitTimeoutFutureRef.get() != null && !waitTimeoutFutureRef.get().cancel()) {
-                            return;
-                        }
-
-                        long elapsed = System.currentTimeMillis() - current;
-                        time.addAndGet(-elapsed);
-
-                        tryAcquireAsync(time, permits, entry, result, leaseTime, timeUnit);
-                    }, nearestTimeout, TimeUnit.MILLISECONDS);
-                } else {
-                    scheduledFuture = null;
-                }
-
+                AtomicBoolean executed = new AtomicBoolean();
+                AtomicReference<Timeout> futureRef = new AtomicReference<>();
+                // The listener is in the entry until it is polled or the timeout removes it, and only the
+                // one that took it out continues. A polled listener always continues then, also when the
+                // timeout has fired meanwhile: that timeout finds the listener gone and does nothing
                 Runnable listener = () -> {
-                    if (waitTimeoutFutureRef.get() != null && !waitTimeoutFutureRef.get().cancel()) {
-                        entry.getLatch().release();
-                        return;
-                    }
-                    if (scheduledFuture != null && !scheduledFuture.cancel()) {
-                        entry.getLatch().release();
-                        return;
+                    executed.set(true);
+                    if (futureRef.get() != null) {
+                        futureRef.get().cancel();
                     }
                     
                     long elapsed = System.currentTimeMillis() - current;
@@ -235,20 +219,22 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                 };
                 entry.addListener(listener);
 
+                // one timeout for both: the nearest permit expiration, if it comes before the end of the wait
                 long t = time.get();
-                Timeout waitTimeoutFuture = getServiceManager().newTimeout(timeout -> {
-                    if (scheduledFuture != null && !scheduledFuture.cancel()) {
-                        return;
-                    }
+                if (nearestTimeout != null && nearestTimeout < t) {
+                    t = nearestTimeout;
+                }
+                if (!executed.get()) {
+                    Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
+                        if (entry.removeListener(listener)) {
+                            long elapsed = System.currentTimeMillis() - current;
+                            time.addAndGet(-elapsed);
 
-                    if (entry.removeListener(listener)) {
-                        long elapsed = System.currentTimeMillis() - current;
-                        time.addAndGet(-elapsed);
-
-                        tryAcquireAsync(time, permits, entry, result, leaseTime, timeUnit);
-                    }
-                }, t, TimeUnit.MILLISECONDS);
-                waitTimeoutFutureRef.set(waitTimeoutFuture);
+                            tryAcquireAsync(time, permits, entry, result, leaseTime, timeUnit);
+                        }
+                    }, t, TimeUnit.MILLISECONDS);
+                    futureRef.set(scheduledFuture);
+                }
             }
         });
         
