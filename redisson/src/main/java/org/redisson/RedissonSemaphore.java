@@ -155,6 +155,12 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 return;
             }
 
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
+            }
+
             long el = System.currentTimeMillis() - curr;
             time.addAndGet(-el);
             
@@ -183,6 +189,10 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                     time.addAndGet(-elapsed);
 
                     tryAcquireAsync(time, permits, entry, result);
+                    // this waiter is done, so the wake-up goes to the next listener
+                    if (result.isDone()) {
+                        entry.tryRunListener();
+                    }
                 };
                 entry.addListener(listener);
 
@@ -223,12 +233,22 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 }
                 return;
             }
+
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
+            }
             
             if (entry.getLatch().tryAcquire()) {
                 acquireAsync(permits, entry, result);
             } else {
                 entry.addListener(() -> {
                     acquireAsync(permits, entry, result);
+                    // this waiter is done, so the wake-up goes to the next listener
+                    if (result.isDone()) {
+                        entry.tryRunListener();
+                    }
                 });
             }
         });

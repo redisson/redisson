@@ -187,6 +187,12 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                 return;
             }
 
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
+            }
+
             long el = System.currentTimeMillis() - curr;
             time.addAndGet(-el);
             
@@ -216,6 +222,10 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                     time.addAndGet(-elapsed);
 
                     tryAcquireAsync(time, permits, entry, result, leaseTime, timeUnit);
+                    // this waiter is done, so the wake-up goes to the next listener
+                    if (result.isDone()) {
+                        entry.tryRunListener();
+                    }
                 };
                 entry.addListener(listener);
 

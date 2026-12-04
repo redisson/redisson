@@ -3,6 +3,7 @@ package org.redisson;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.redisson.api.RFuture;
 import org.redisson.api.RSemaphore;
 
 import java.time.Duration;
@@ -389,6 +390,42 @@ public class RedissonSemaphoreTest extends BaseConcurrentTest {
 
         // Smallest valid value is still accepted
         assertThat(semaphore.trySetPermits(10, Duration.ofMillis(1))).isTrue();
+    }
+
+    @Test
+    public void testCancelledTryAcquireAsyncPassesTheReleaseMessageOn() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(1);
+        s.acquire();
+
+        RFuture<Boolean> waiter1 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+        RFuture<Boolean> waiter2 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release();
+
+        assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+        s.release();
+    }
+
+    @Test
+    public void testCancelledAcquireAsyncPassesTheReleaseMessageOn() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(1);
+        s.acquire();
+
+        RFuture<Void> waiter1 = s.acquireAsync(1);
+        Thread.sleep(300);
+        RFuture<Void> waiter2 = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release();
+
+        waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        s.release();
     }
 
 }

@@ -680,6 +680,10 @@ public class RedissonLock extends RedissonBaseLock {
                         time.addAndGet(-elapsed);
                         
                         tryLockAsync(time, waitTime, leaseTime, unit, entry, result, currentThreadId);
+                        // this waiter is done, so the wake-up goes to the next listener
+                        if (result.isDone()) {
+                            entry.tryRunListener();
+                        }
                     };
                     entry.addListener(listener);
 

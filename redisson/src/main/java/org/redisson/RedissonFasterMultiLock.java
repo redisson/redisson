@@ -782,6 +782,12 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                 return;
             }
 
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
+            }
+
             long el = System.currentTimeMillis() - curr;
             time.addAndGet(-el);
 
@@ -808,6 +814,10 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                     time.addAndGet(-elapsed);
 
                     tryLockAsync(time, leaseTime, unit, entry, result, currentThreadId);
+                    // this waiter is done, so the wake-up goes to the next listener
+                    if (result.isDone()) {
+                        entry.tryRunListener();
+                    }
                 };
                 entry.addListener(listener);
 

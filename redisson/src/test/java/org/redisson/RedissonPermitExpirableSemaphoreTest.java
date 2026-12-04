@@ -685,4 +685,23 @@ public class RedissonPermitExpirableSemaphoreTest extends BaseConcurrentTest {
         t2.join();
         assertThat(successCount.get()).isEqualTo(2);
     }
+
+    @Test
+    public void testCancelledTryAcquireAsyncPassesTheReleaseMessageOn() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<List<String>> waiter1 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        Thread.sleep(300);
+        RFuture<List<String>> waiter2 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release(id);
+
+        List<String> ids = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertThat(ids).isNotEmpty();
+        s.release(ids);
+    }
 }

@@ -18,6 +18,7 @@ package org.redisson;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  *
@@ -31,6 +32,7 @@ public class RedissonLockEntry implements PubSubEntry<RedissonLockEntry> {
     private final Semaphore latch;
     private final CompletableFuture<RedissonLockEntry> promise;
     private final ConcurrentLinkedQueue<Runnable> listeners = new ConcurrentLinkedQueue<Runnable>();
+    private final AtomicInteger wakeUps = new AtomicInteger();
 
     public RedissonLockEntry(CompletableFuture<RedissonLockEntry> promise) {
         super();
@@ -66,9 +68,24 @@ public class RedissonLockEntry implements PubSubEntry<RedissonLockEntry> {
     }
 
     public void tryRunListener() {
-        Runnable runnableToExecute = listeners.poll();
-        if (runnableToExecute != null) {
-            runnableToExecute.run();
+        // One call runs one listener. A call that arrives while another one is running, from a
+        // listener that passes its wake-up on or from another thread, is only counted here and
+        // is run by the loop of the running call. So a row of listeners that pass on doesn't
+        // grow the stack
+        if (wakeUps.getAndIncrement() > 0) {
+            return;
+        }
+        try {
+            do {
+                Runnable runnableToExecute = listeners.poll();
+                if (runnableToExecute != null) {
+                    runnableToExecute.run();
+                }
+            } while (wakeUps.decrementAndGet() > 0);
+        } catch (Exception | Error e) {
+            // a listener that failed doesn't stop later calls; the calls counted meanwhile are dropped
+            wakeUps.set(0);
+            throw e;
         }
     }
 
