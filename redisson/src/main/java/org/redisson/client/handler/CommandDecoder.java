@@ -67,6 +67,9 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     
     final String scheme;
 
+    // Each connection has its own decoder, while State is reset after every batch.
+    private boolean replyOffWarningLogged;
+
     public CommandDecoder(String scheme) {
         this.scheme = scheme;
     }
@@ -323,8 +326,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                         in.readByte();
                         String reason = readString(in, StandardCharsets.US_ASCII);
                         state.setReplyOffError(new RedisException(reason));
-                        log.warn("CLIENT REPLY OFF was refused; batch reply suppression is disabled. channel: {}, reason: {}",
-                                channel, reason.replace('\r', '_').replace('\n', '_'));
+                        if (!replyOffWarningLogged) {
+                            replyOffWarningLogged = true;
+                            log.warn("CLIENT REPLY OFF was refused; batch reply suppression is disabled. channel: {}, reason: {}",
+                                    channel, reason.replace('\r', '_').replace('\n', '_'));
+                        }
                     }
                     in.readerIndex(endIndex);
                     commandBatch.getCommands().get(i).getPromise().complete(null);

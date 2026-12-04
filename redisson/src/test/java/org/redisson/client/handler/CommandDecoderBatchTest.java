@@ -185,6 +185,34 @@ class CommandDecoderBatchTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false"})
+    void testRefusalWarnsOncePerConnection(boolean queued, boolean atomic) {
+        String refusal = "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n";
+        String replies = refusal
+                + (queued ? "-EXECABORT Transaction discarded because of previous errors.\r\n"
+                    : atomic ? "+OK\r\n+QUEUED\r\n*1\r\n+OK\r\n" : "+OK\r\n")
+                + refusal;
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            assertFollowingReplies(skipResultBatch(false, SyncMode.NONE), SyncMode.NONE, 0, "+OK\r\n");
+            for (int i = 0; i < 2; i++) {
+                CommandsData batch = queued ? queuedSkipResultBatch(SyncMode.NONE) : skipResultBatch(atomic, SyncMode.NONE);
+                assertRejectedBatch(batch, replies, 1, queued);
+                if (queued) {
+                    assertThatThrownBy(batch.getCommands().get(1).getPromise()::join)
+                            .rootCause().hasMessageContaining("NOPERM");
+                }
+            }
+            assertThat(logs.getWarnLogs()).hasSize(1);
+
+            channel.finishAndReleaseAll();
+            setUp();
+            CommandsData batch = queued ? queuedSkipResultBatch(SyncMode.NONE) : skipResultBatch(atomic, SyncMode.NONE);
+            assertRejectedBatch(batch, replies, 1, queued);
+            assertThat(logs.getWarnLogs()).hasSize(2);
+        }
+    }
+
     private void assertRejectedBatch(CommandsData batch, String replies, int fragmentSize, boolean failed) {
         CommandData<String, String> ping = command(RedisCommands.PING);
         CommandData<Integer, Integer> cardinality = command(RedisCommands.SCARD_INT, "set");

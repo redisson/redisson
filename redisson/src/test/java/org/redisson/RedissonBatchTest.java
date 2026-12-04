@@ -5,6 +5,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import net.bytebuddy.utility.RandomString;
+import nl.altindag.log.LogCaptor;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -816,20 +817,23 @@ public class RedissonBatchTest extends RedisDockerTest {
                 config.useSingleServer().setUsername("limited").setPassword("password");
             }
             RedissonClient client = Redisson.create(config);
-            try {
+            try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
                 client.getAtomicLong("rejected:counter").set(42);
-                RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(executionMode)
-                        .skipResult().retryAttempts(0).responseTimeout(2, TimeUnit.SECONDS));
-                batch.getBucket("rejected:key", StringCodec.INSTANCE).setAsync("value");
-                batch.getAtomicLong("rejected:writes").incrementAndGetAsync();
-                if (executionMode == ExecutionMode.REDIS_WRITE_ATOMIC) {
-                    assertThatThrownBy(() -> batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
-                            .hasCauseInstanceOf(RedisException.class).cause().hasMessageContaining("EXECABORT")
-                            .rootCause().hasMessageContaining(renamed ? "unknown command" : "NOPERM")
-                            .hasMessageContaining(renamed ? "CLIENT" : "client|reply");
-                } else {
-                    BatchResult<?> result = batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                    assertThat(result.getResponses()).isEmpty();
+                int batches = !renamed && executionMode == ExecutionMode.IN_MEMORY ? 2000 : 1;
+                for (int i = 0; i < batches; i++) {
+                    RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(executionMode)
+                            .skipResult().retryAttempts(0).responseTimeout(2, TimeUnit.SECONDS));
+                    batch.getBucket("rejected:key", StringCodec.INSTANCE).setAsync("value");
+                    batch.getAtomicLong("rejected:writes").incrementAndGetAsync();
+                    if (executionMode == ExecutionMode.REDIS_WRITE_ATOMIC) {
+                        assertThatThrownBy(() -> batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
+                                .hasCauseInstanceOf(RedisException.class).cause().hasMessageContaining("EXECABORT")
+                                .rootCause().hasMessageContaining(renamed ? "unknown command" : "NOPERM")
+                                .hasMessageContaining(renamed ? "CLIENT" : "client|reply");
+                    } else {
+                        BatchResult<?> result = batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                        assertThat(result.getResponses()).isEmpty();
+                    }
                 }
 
                 // The single pooled connection must remain aligned for typed replies after the failure.
@@ -837,7 +841,7 @@ public class RedissonBatchTest extends RedisDockerTest {
                 assertThat(client.getBucket("rejected:key", StringCodec.INSTANCE).get())
                         .isEqualTo(executionMode == ExecutionMode.REDIS_WRITE_ATOMIC ? null : "value");
                 assertThat(client.getAtomicLong("rejected:writes").get())
-                        .isEqualTo(executionMode == ExecutionMode.REDIS_WRITE_ATOMIC ? 0 : 1);
+                        .isEqualTo(executionMode == ExecutionMode.REDIS_WRITE_ATOMIC ? 0 : batches);
 
                 if (executionMode != ExecutionMode.REDIS_WRITE_ATOMIC) {
                     RBatch invalidBatch = client.createBatch(BatchOptions.defaults().executionMode(executionMode)
@@ -846,9 +850,11 @@ public class RedissonBatchTest extends RedisDockerTest {
                     invalidBatch.getAtomicLong("rejected:writes").incrementAndGetAsync();
                     assertThatThrownBy(() -> invalidBatch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
                             .hasRootCauseInstanceOf(RedisException.class).hasStackTraceContaining("not an integer");
-                    assertThat(client.getAtomicLong("rejected:writes").get()).isEqualTo(2);
+                    assertThat(client.getAtomicLong("rejected:writes").get()).isEqualTo(batches + 1);
                     assertThat(client.getBucket("rejected:key", StringCodec.INSTANCE).get()).isEqualTo("value");
                 }
+                assertThat(logs.getWarnLogs()).satisfiesExactly(message -> assertThat(message)
+                        .contains("CLIENT REPLY OFF", renamed ? "unknown command" : "NOPERM"));
             } finally {
                 client.shutdown();
             }
