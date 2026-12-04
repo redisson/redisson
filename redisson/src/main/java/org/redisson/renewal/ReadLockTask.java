@@ -131,15 +131,27 @@ public class ReadLockTask extends LockTask {
     }
 
     public void add(String rawName, String lockName, long threadId, String keyPrefix) {
-        addSlotName(rawName);
-
         ReadLockEntry entry = new ReadLockEntry();
         entry.addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
 
-        ReadLockEntry oldEntry = (ReadLockEntry) name2entry.putIfAbsent(rawName, entry);
-        if (oldEntry != null) {
-            oldEntry.addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
-        } else {
+        // The insert and the update of an entry that is already there are one compute(), as in
+        // RenewalTask.add, which cannot be used here because it does not pass the key prefix. A
+        // cancel removes an entry in a compute() too, when its last thread leaves. An update made
+        // after the map call would add this thread to an entry that another reader's unlock has
+        // just removed from the map: the read lock would be held and never renewed
+        LockEntry current = name2entry.compute(rawName, (k, oldEntry) -> {
+            addSlotName(rawName);
+
+            if (oldEntry == null) {
+                return entry;
+            }
+            ((ReadLockEntry) oldEntry).addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
+            return oldEntry;
+        });
+
+        // only the add() that inserted the entry arms a timeout, after compute() returns: see
+        // RenewalTask.add
+        if (current == entry) {
             schedule();
         }
     }

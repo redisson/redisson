@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -203,5 +204,38 @@ public class RenewalTaskTest {
             assertThat(round).isCompleted();
         }
     }
+
+    @Test
+    public void readLockAddedWhileTheLastHoldLeavesIsTracked() throws InterruptedException {
+        ReadLockTask task = new ReadLockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
+        // The other thread is alone in the entry again and again, so its cancel removes the entry
+        // from the map while this thread adds itself. An add that updated the entry it found
+        // outside the map call would land in an entry that is no longer in the map, and the read
+        // lock would be held and never renewed. Two threads are needed to hit it, so on one CPU
+        // this passes either way; it cannot fail without the defect.
+        AtomicBoolean stop = new AtomicBoolean();
+        Thread other = new Thread(() -> {
+            while (!stop.get()) {
+                task.add(NAME, "lock:2", OTHER_THREAD_ID, NAME + ":{");
+                task.cancelExpirationRenewal(NAME, OTHER_THREAD_ID);
+            }
+        });
+        other.start();
+        try {
+            for (int i = 0; i < 50_000; i++) {
+                task.add(NAME, LOCK_NAME, THREAD_ID, NAME + ":{");
+
+                LockEntry entry = task.name2entry.get(NAME);
+                assertThat(entry).isNotNull();
+                assertThat(entry.getRegistrationIds(THREAD_ID)).hasSize(1);
+
+                task.cancelExpirationRenewal(NAME, THREAD_ID);
+            }
+        } finally {
+            stop.set(true);
+            other.join();
+        }
+    }
+
 
 }
