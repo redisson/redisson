@@ -322,6 +322,13 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     }
 
     @Override
+    protected void resetLeaseTime(Boolean unlockResult) {
+        if (unlockResult == null || unlockResult) {
+            internalLockLeaseTime = getServiceManager().getCfg().getLockWatchdogTimeout();
+        }
+    }
+
+    @Override
     protected void scheduleExpirationRenewal(long threadId) {
         renewalScheduler.renewFastMultiLock(getRawName(), threadId, getLockName(threadId), fields);
     }
@@ -572,7 +579,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     @Override
     public RFuture<Void> lockAsync(long leaseTime, TimeUnit unit, long currentThreadId) {
         CompletableFuture<Void> result = new CompletableFuture<>();
-        RFuture<Long> ttlFuture = tryLockInnerAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync0(leaseTime, unit, currentThreadId);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 result.completeExceptionally(e);
@@ -758,7 +765,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
         }
 
         long curr = System.currentTimeMillis();
-        RFuture<Long> ttlFuture = tryLockInnerAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync0(leaseTime, unit, currentThreadId);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 unsubscribe(entry);
@@ -824,7 +831,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     }
     private void lockAsync(long leaseTime, TimeUnit unit,
                            RedissonLockEntry entry, CompletableFuture<Void> result, long currentThreadId) {
-        RFuture<Long> ttlFuture = tryLockInnerAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync0(leaseTime, unit, currentThreadId);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 unsubscribe(entry);

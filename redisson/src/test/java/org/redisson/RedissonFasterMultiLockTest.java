@@ -3,6 +3,7 @@ package org.redisson;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.redisson.api.RFuture;
 import org.redisson.api.RLock;
 import org.redisson.api.RMap;
 import org.redisson.api.RedissonClient;
@@ -149,6 +150,128 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
         assertThat(result).isTrue();
         assertThat((endTime - startTime) > 2 * 1000).isTrue();
         lock2.unlockAsync(999).get();
+    }
+
+    // Short enough to run out inside a test: a lock taken without a lease is still held a few
+    // timeouts later only if the watchdog renews it.
+    private static final long SHORT_WATCHDOG_TIMEOUT = 2000;
+
+    private RedissonClient createInstanceWithShortWatchdog() {
+        Config config = createConfig();
+        config.setLockWatchdogTimeout(SHORT_WATCHDOG_TIMEOUT);
+        return Redisson.create(config);
+    }
+
+    @Test
+    public void testLockAsyncWithoutLease() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            lock.lockAsync(999).get(5, TimeUnit.SECONDS);
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByThread(999)).isTrue();
+
+            lock.unlockAsync(999).get(5, TimeUnit.SECONDS);
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testLockAsyncWithoutLeaseWaits() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            assertThat(lock.tryLockAsync(1).get(5, TimeUnit.SECONDS)).isTrue();
+
+            RFuture<Void> waiting = lock.lockAsync(999);
+            Thread.sleep(500);
+            assertThat(waiting.isDone()).isFalse();
+            lock.unlockAsync(1).get(5, TimeUnit.SECONDS);
+            waiting.get(5, TimeUnit.SECONDS);
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByThread(999)).isTrue();
+
+            lock.unlockAsync(999).get(5, TimeUnit.SECONDS);
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testTryLockAsyncWithoutLeaseWaits() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            assertThat(lock.tryLockAsync(1).get(5, TimeUnit.SECONDS)).isTrue();
+
+            // -1 is the lease time tryLockAsync(waitTime, unit) passes
+            RFuture<Boolean> waiting = lock.tryLockAsync(5, -1, TimeUnit.SECONDS, 999);
+            Thread.sleep(500);
+            assertThat(waiting.isDone()).isFalse();
+            lock.unlockAsync(1).get(5, TimeUnit.SECONDS);
+            assertThat(waiting.get(5, TimeUnit.SECONDS)).isTrue();
+
+            // the caller was told it has the lock: it has it now, and the watchdog keeps it
+            assertThat(lock.isHeldByThread(999)).isTrue();
+            assertThat(lock.tryLockAsync(1).get(5, TimeUnit.SECONDS)).isFalse();
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByThread(999)).isTrue();
+
+            lock.unlockAsync(999).get(5, TimeUnit.SECONDS);
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testLockWithoutLeaseAfterLockWithLease() throws InterruptedException {
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        lock.lock(1, TimeUnit.SECONDS);
+        lock.unlock();
+
+        // The same instance again, now for the watchdog to keep. The lease of the acquire before
+        // must not come back as the time this one lasts: it is shorter than the wait for the
+        // first renewal, so the lock would be free in between.
+        lock.lock();
+        Thread.sleep(1500);
+        assertThat(lock.isHeldByCurrentThread()).isTrue();
+
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @Test
+    public void testLeaseIsKeptAfterReentrantUnlock() throws InterruptedException {
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        lock.lock(1, TimeUnit.SECONDS);
+        lock.lock(1, TimeUnit.SECONDS);
+        lock.lock(1, TimeUnit.SECONDS);
+        lock.unlock();
+        // The thread still holds the lock, with its lease. An unlock that leaves the lock held
+        // gives it the lease again, counted from now, and must not give it the watchdog timeout.
+        lock.unlock();
+
+        Thread.sleep(2000);
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @Test
+    public void testLeaseIsKeptAfterReentrantUnlockAsync() throws Exception {
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        lock.lockAsync(1, TimeUnit.SECONDS, 999).get(5, TimeUnit.SECONDS);
+        lock.lockAsync(1, TimeUnit.SECONDS, 999).get(5, TimeUnit.SECONDS);
+        // An async acquire records its lease as well, so this unlock gives the hold that is left
+        // that lease and not the watchdog timeout.
+        lock.unlockAsync(999).get(5, TimeUnit.SECONDS);
+
+        Thread.sleep(2000);
+        assertThat(lock.isLocked()).isFalse();
     }
 
     @Test
