@@ -182,9 +182,9 @@ public class RedissonLock extends RedissonBaseLock {
     }
     
     private Long tryAcquire(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
-        // see tryLock(): the renewal is scheduled here, once the result was received
-        Long ttl = get(getServiceManager().execute(() -> tryAcquireAsync(waitTime, leaseTime, unit, threadId, false)));
-        if (ttl == null && leaseTime <= 0) {
+        long lease = getAcquireLeaseTime(leaseTime, threadId);
+        Long ttl = get(getServiceManager().execute(() -> tryAcquireAsync(waitTime, lease, unit, threadId, false)));
+        if (ttl == null && lease <= 0) {
             scheduleExpirationRenewal(threadId);
         }
         return ttl;
@@ -229,7 +229,7 @@ public class RedissonLock extends RedissonBaseLock {
     }
 
     private RFuture<Long> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
-        return tryAcquireAsync(waitTime, leaseTime, unit, threadId, true);
+        return tryAcquireAsync(waitTime, getAcquireLeaseTime(leaseTime, threadId), unit, threadId, true);
     }
 
     private RFuture<Long> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId,

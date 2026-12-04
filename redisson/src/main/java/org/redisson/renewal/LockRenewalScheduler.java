@@ -132,6 +132,10 @@ public final class LockRenewalScheduler {
         return isRenewed(reference.get(), name, threadId);
     }
 
+    public boolean isReadLockRenewed(String name, long threadId) {
+        return isRenewed(readLockReference.get(), name, threadId);
+    }
+
     private boolean isRenewed(RenewalTask task, String name, long threadId) {
         if (task == null) {
             return false;

@@ -81,7 +81,8 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
         return tryLockAndGetTokenAsync(-1, leaseTime, unit);
     }
 
-    private <T> RFuture<List<Long>> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
+    private <T> RFuture<List<Long>> tryAcquireAsync(long waitTime, long requestedLeaseTime, TimeUnit unit, long threadId) {
+        long leaseTime = getAcquireLeaseTime(requestedLeaseTime, threadId);
         RFuture<List<Long>> ttlRemainingFuture;
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(leaseTime, unit, threadId);

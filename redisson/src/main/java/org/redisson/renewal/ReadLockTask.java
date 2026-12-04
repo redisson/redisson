@@ -101,13 +101,18 @@ public class ReadLockTask extends LockTask {
                         "if (counter ~= false) then " +
                             "anyAlive = true; " +
                             "for c=counter, 1, -1 do " +
-                                "redis.call('pexpire', KEYS[i+1] .. ':' .. ARGV[argIdx] .. ':rwlock_timeout:' .. c, ARGV[1]); " +
+                                "local timeoutKey = KEYS[i+1] .. ':' .. ARGV[argIdx] .. ':rwlock_timeout:' .. c; " +
+                                "if (redis.call('pttl', timeoutKey) < tonumber(ARGV[1])) then " +
+                                    "redis.call('pexpire', timeoutKey, ARGV[1]); " +
+                                "end; " +
                             "end; " +
                         "end; " +
                         "argIdx = argIdx + 1; " +
                     "end; " +
                     "if (anyAlive) then " +
-                        "redis.call('pexpire', KEYS[i], ARGV[1]); " +
+                        "if (redis.call('pttl', KEYS[i]) < tonumber(ARGV[1])) then " +
+                            "redis.call('pexpire', KEYS[i], ARGV[1]); " +
+                        "end; " +
                         "table.insert(result, 1); " +
                     "else " +
                         "table.insert(result, 0); " +

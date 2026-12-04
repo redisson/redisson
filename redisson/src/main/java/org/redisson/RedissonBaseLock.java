@@ -91,6 +91,13 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     protected void resetLeaseTime(Boolean unlockResult) {
     }
 
+    protected final long getAcquireLeaseTime(long leaseTime, long threadId) {
+        if (leaseTime > 0 && isExpirationRenewalScheduled(threadId)) {
+            return -1;
+        }
+        return leaseTime;
+    }
+
     /**
      * Cancels and resets in one step, for {@code forceUnlock}, which passes {@code null}, and
      * {@code setLeaseTimeIfNotSet}, which passes {@code false}: unlike an unlock they have no

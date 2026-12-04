@@ -157,6 +157,11 @@ public class RedissonReadLock extends RedissonLock implements RLock {
     }
 
     @Override
+    protected boolean isExpirationRenewalScheduled(long threadId) {
+        return renewalScheduler.isReadLockRenewed(getRawName(), threadId);
+    }
+
+    @Override
     public Condition newCondition() {
         throw new UnsupportedOperationException();
     }

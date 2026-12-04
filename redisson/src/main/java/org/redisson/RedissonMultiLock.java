@@ -139,7 +139,11 @@ public class RedissonMultiLock implements RLock {
             if (leaseTime > 0) {
                 List<CompletableFuture<Boolean>> futures = new ArrayList<>();
                 for (RLock rLock : acquiredLocks) {
-                    RFuture<Boolean> future = ((RedissonBaseLock) rLock).expireAsync(unit.toMillis(leaseTime), TimeUnit.MILLISECONDS);
+                    RedissonBaseLock lock = (RedissonBaseLock) rLock;
+                    if (lock.isExpirationRenewalScheduled(threadId)) {
+                        continue;
+                    }
+                    RFuture<Boolean> future = lock.expireAsync(unit.toMillis(leaseTime), TimeUnit.MILLISECONDS);
                     futures.add(future.toCompletableFuture());
                 }
                 CompletableFuture<Void> f = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
@@ -379,8 +383,10 @@ public class RedissonMultiLock implements RLock {
         }
 
         if (leaseTime > 0) {
+            long threadId = Thread.currentThread().getId();
             acquiredLocks.stream()
                     .map(l -> (RedissonBaseLock) l)
+                    .filter(l -> !l.isExpirationRenewalScheduled(threadId))
                     .map(l -> l.expireAsync(unit.toMillis(leaseTime), TimeUnit.MILLISECONDS))
                     .forEach(f -> f.toCompletableFuture().join());
         }

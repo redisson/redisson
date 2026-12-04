@@ -101,7 +101,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
     }
 
     private <T> RFuture<Long> tryAcquireAsync(long leaseTime, TimeUnit unit, long threadId, boolean scheduleRenewal) {
-        if (leaseTime > 0) {
+        if (getAcquireLeaseTime(leaseTime, threadId) > 0) {
             RFuture<Long> acquiredFuture = tryLockInnerAsync(leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
             CompletionStage<Long> s = handleNoSync(threadId, acquiredFuture);
             CompletionStage<Long> f = s.thenApply(ttlRemaining -> {

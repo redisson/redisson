@@ -6,6 +6,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.redisson.api.RFencedLock;
 import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
+import org.redisson.config.Config;
 
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
@@ -41,6 +43,12 @@ public class RedissonLockLeaseTimeTest extends RedisDockerTest {
                 kind("getNonReentrantFairLock", name -> redisson.getNonReentrantFairLock(name))));
     }
 
+    // The fast multilock is not in the tests of holds with and without a lease in one thread:
+    // its renewal is registered for a group and not for the members a lock object has.
+    static Stream<Arguments> reentrantLocksOfOneKey() {
+        return reentrantLocks().filter(kind -> !kind.get()[0].equals("getMultiLock"));
+    }
+
     private static Arguments kind(String name, Function<String, RLock> lock) {
         return Arguments.of(name, lock);
     }
@@ -49,6 +57,15 @@ public class RedissonLockLeaseTimeTest extends RedisDockerTest {
         lock.lock(LEASE, TimeUnit.MILLISECONDS);
         Thread.sleep(LEASE * 2);
         assertThat(lock.isLocked()).isFalse();
+    }
+
+    // Short enough for a test to wait for renewals: the watchdog renews every third of it.
+    private static final long SHORT_WATCHDOG_TIMEOUT = 2000;
+
+    private static RedissonClient createInstanceWithShortWatchdog() {
+        Config config = createConfig();
+        config.setLockWatchdogTimeout(SHORT_WATCHDOG_TIMEOUT);
+        return Redisson.create(config);
     }
 
     // The time the lock has left, read from its key: every kind keeps the lock under its name,
@@ -175,5 +192,163 @@ public class RedissonLockLeaseTimeTest extends RedisDockerTest {
 
         lock.unlock();
         assertThat(lock.isLocked()).isFalse();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reentrantLocksOfOneKey")
+    public void testLeaseInsideHoldWithoutLease(String kind, Function<String, RLock> locks) {
+        String name = "testLeaseInsideHoldWithoutLease:" + kind;
+        RLock lock = locks.apply(name);
+        lock.lock();
+        // The watchdog keeps the lock for the hold above. A lock has one time for all holds of a
+        // thread, and the lease of a hold inside must not become that time.
+        lock.lock(LEASE, TimeUnit.MILLISECONDS);
+        assertThat(remainTime(name)).isGreaterThan(LEASE);
+
+        // the hold that is left is still the watchdog's
+        lock.unlock();
+        assertThat(remainTime(name)).isGreaterThan(LEASE);
+
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reentrantLocksOfOneKey")
+    public void testLeaseInsideHoldWithoutLeaseAsync(String kind, Function<String, RLock> locks) throws Exception {
+        String name = "testLeaseInsideHoldWithoutLeaseAsync:" + kind;
+        long threadId = Thread.currentThread().getId();
+        RLock lock = locks.apply(name);
+        lock.lock();
+        lock.lockAsync(LEASE, TimeUnit.MILLISECONDS, threadId).get(5, TimeUnit.SECONDS);
+        assertThat(remainTime(name)).isGreaterThan(LEASE);
+
+        lock.unlock();
+        assertThat(remainTime(name)).isGreaterThan(LEASE);
+
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reentrantLocksOfOneKey")
+    public void testLongLeaseInsideHoldWithoutLease(String kind, Function<String, RLock> locks) {
+        long watchdogTimeout = redisson.getConfig().getLockWatchdogTimeout();
+        String name = "testLongLeaseInsideHoldWithoutLease:" + kind;
+        RLock lock = locks.apply(name);
+        lock.lock();
+        lock.lock(watchdogTimeout * 2, TimeUnit.MILLISECONDS);
+        // The hold that is left was taken without a lease. The key has the watchdog timeout, and
+        // not a lease that nothing renews.
+        lock.unlock();
+        assertThat(remainTime(name)).isBetween(1L, watchdogTimeout);
+
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @Test
+    public void testTokenWithLeaseInsideHoldWithoutLease() {
+        String name = "testTokenWithLeaseInsideHoldWithoutLease";
+        RFencedLock lock = redisson.getFencedLock(name);
+        lock.lock();
+        assertThat(lock.tryLockAndGetToken(1000, LEASE, TimeUnit.MILLISECONDS)).isNotNull();
+        assertThat(remainTime(name)).isGreaterThan(LEASE);
+
+        lock.unlock();
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @Test
+    public void testMultiLockWithLeaseAroundLockHeldWithoutLease() throws Exception {
+        RLock held = redisson.getLock("testMultiLockWithLeaseAroundLockHeldWithoutLease:held");
+        RLock free = redisson.getLock("testMultiLockWithLeaseAroundLockHeldWithoutLease:free");
+        held.lock();
+        // shorter than the watchdog timeout, and long enough to be read back on a slow machine
+        long lease = 5000;
+
+        // the lease is for the lock that is taken here, not for the one the watchdog already keeps
+        RLock multiLock = redisson.getMultiLock(held, free);
+        assertThat(multiLock.tryLock(1000, lease, TimeUnit.MILLISECONDS)).isTrue();
+        assertThat(held.remainTimeToLive()).isGreaterThan(lease);
+        assertThat(free.remainTimeToLive()).isBetween(1L, lease);
+        multiLock.unlock();
+
+        long threadId = Thread.currentThread().getId();
+        assertThat(multiLock.tryLockAsync(1000, lease, TimeUnit.MILLISECONDS, threadId).get(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(held.remainTimeToLive()).isGreaterThan(lease);
+        assertThat(free.remainTimeToLive()).isBetween(1L, lease);
+        multiLock.unlock();
+
+        assertThat(held.isHeldByCurrentThread()).isTrue();
+        assertThat(held.remainTimeToLive()).isGreaterThan(lease);
+        held.unlock();
+        assertThat(held.isLocked()).isFalse();
+    }
+
+    @Test
+    public void testReadLockWithLeaseInsideHoldWithoutLeaseIsRenewed() throws InterruptedException {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getReadWriteLock("testReadLockWithLeaseInsideHoldWithoutLeaseIsRenewed").readLock();
+            lock.lock();
+            lock.lock(LEASE, TimeUnit.MILLISECONDS);
+            // Every hold of a read lock has a time of its own, so the unlock leaves the right
+            // time. It must leave the hold without a lease in the renewal as well.
+            lock.unlock();
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByCurrentThread()).isTrue();
+
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testReadLockRenewalKeepsLeaseOfOuterHold() throws InterruptedException {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            String name = "testReadLockRenewalKeepsLeaseOfOuterHold";
+            RLock lock = r.getReadWriteLock(name).readLock();
+            lock.lock(SHORT_WATCHDOG_TIMEOUT * 10, TimeUnit.MILLISECONDS);
+            lock.lock();
+            // long enough for the renewal of the hold without a lease to run
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT);
+
+            // the hold that is left still has its lease: the renewal did not give it the watchdog timeout
+            lock.unlock();
+            assertThat(r.getKeys().remainTimeToLive(name)).isGreaterThan(SHORT_WATCHDOG_TIMEOUT);
+
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testReadLockRenewalKeepsLeaseOfOtherReader() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            String name = "testReadLockRenewalKeepsLeaseOfOtherReader";
+            RLock other = r.getReadWriteLock(name).readLock();
+            CompletableFuture.runAsync(() -> other.lock(SHORT_WATCHDOG_TIMEOUT * 10, TimeUnit.MILLISECONDS))
+                    .get(5, TimeUnit.SECONDS);
+            RLock lock = r.getReadWriteLock(name).readLock();
+            lock.lock();
+            // long enough for the renewal of this reader to run
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT);
+
+            // the key keeps the time of the reader with the lease
+            assertThat(r.getKeys().remainTimeToLive(name)).isGreaterThan(SHORT_WATCHDOG_TIMEOUT);
+
+            lock.unlock();
+            assertThat(r.getKeys().remainTimeToLive(name)).isGreaterThan(SHORT_WATCHDOG_TIMEOUT);
+        } finally {
+            r.shutdown();
+        }
     }
 }
