@@ -86,7 +86,8 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(leaseTime, unit, threadId);
         } else {
-            ttlRemainingFuture = tryLockInnerAsync(internalLockLeaseTime, TimeUnit.MILLISECONDS, threadId);
+            ttlRemainingFuture = tryLockInnerAsync(getServiceManager().getCfg().getLockWatchdogTimeout(),
+                    TimeUnit.MILLISECONDS, threadId);
         }
         CompletionStage<List<Long>> f = ttlRemainingFuture.thenApply(res -> {
             Long ttl = res.get(0);

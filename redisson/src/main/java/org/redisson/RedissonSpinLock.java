@@ -104,9 +104,16 @@ public final class RedissonSpinLock extends RedissonBaseLock {
         if (leaseTime > 0) {
             RFuture<Long> acquiredFuture = tryLockInnerAsync(leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
             CompletionStage<Long> s = handleNoSync(threadId, acquiredFuture);
-            return new CompletableFutureWrapper<>(s);
+            CompletionStage<Long> f = s.thenApply(ttlRemaining -> {
+                if (ttlRemaining == null) {
+                    internalLockLeaseTime = unit.toMillis(leaseTime);
+                }
+                return ttlRemaining;
+            });
+            return new CompletableFutureWrapper<>(f);
         }
-        RFuture<Long> ttlRemainingFuture = tryLockInnerAsync(internalLockLeaseTime,
+        // the watchdog timeout: internalLockLeaseTime may hold the lease of another acquire
+        RFuture<Long> ttlRemainingFuture = tryLockInnerAsync(getServiceManager().getCfg().getLockWatchdogTimeout(),
                 TimeUnit.MILLISECONDS, threadId, RedisCommands.EVAL_LONG);
 
         CompletionStage<Long> s = handleNoSync(threadId, ttlRemainingFuture);
@@ -138,8 +145,6 @@ public final class RedissonSpinLock extends RedissonBaseLock {
     }
 
     <T> RFuture<T> tryLockInnerAsync(long leaseTime, TimeUnit unit, long threadId, RedisStrictCommand<T> command) {
-        internalLockLeaseTime = unit.toMillis(leaseTime);
-
         return commandExecutor.syncedEvalNoRetry(getRawName(), LongCodec.INSTANCE, command,
                 "if (redis.call('exists', KEYS[1]) == 0) then " +
                         "redis.call('hincrby', KEYS[1], ARGV[2], 1); " +
@@ -152,7 +157,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
                         "return nil; " +
                         "end; " +
                         "return redis.call('pttl', KEYS[1]);",
-                Collections.singletonList(getRawName()), internalLockLeaseTime, getLockName(threadId));
+                Collections.singletonList(getRawName()), unit.toMillis(leaseTime), getLockName(threadId));
     }
 
     @Override
@@ -231,7 +236,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
                         "return 1; " +
                       "end; ",
                 Arrays.asList(getRawName(), getUnlockLatchName(requestId)),
-                internalLockLeaseTime, getLockName(threadId), timeout);
+                getRemainingHoldLeaseTime(threadId, internalLockLeaseTime), getLockName(threadId), timeout);
     }
 
     @Override

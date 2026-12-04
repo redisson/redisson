@@ -321,4 +321,11 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     protected boolean isExpirationRenewalScheduled(long threadId) {
         return renewalScheduler.isLockRenewed(getRawName(), threadId);
     }
+
+    protected final long getRemainingHoldLeaseTime(long threadId, long leaseTime) {
+        if (isExpirationRenewalScheduled(threadId)) {
+            return getServiceManager().getCfg().getLockWatchdogTimeout();
+        }
+        return leaseTime;
+    }
 }

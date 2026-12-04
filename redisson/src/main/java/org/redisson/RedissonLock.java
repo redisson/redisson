@@ -208,7 +208,7 @@ public class RedissonLock extends RedissonBaseLock {
         if (leaseTime > 0) {
             acquiredFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_NULL_BOOLEAN);
         } else {
-            acquiredFuture = tryLockInnerAsync(waitTime, internalLockLeaseTime,
+            acquiredFuture = tryLockInnerAsync(waitTime, getServiceManager().getCfg().getLockWatchdogTimeout(),
                     TimeUnit.MILLISECONDS, threadId, RedisCommands.EVAL_NULL_BOOLEAN);
         }
 
@@ -238,7 +238,7 @@ public class RedissonLock extends RedissonBaseLock {
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
         } else {
-            ttlRemainingFuture = tryLockInnerAsync(waitTime, internalLockLeaseTime,
+            ttlRemainingFuture = tryLockInnerAsync(waitTime, getServiceManager().getCfg().getLockWatchdogTimeout(),
                     TimeUnit.MILLISECONDS, threadId, RedisCommands.EVAL_LONG);
         }
         ttlRemainingFuture = handleNoSync(threadId, ttlRemainingFuture);
@@ -443,7 +443,7 @@ public class RedissonLock extends RedissonBaseLock {
                                         "return 1; " +
                                     "end; ",
                                 Arrays.asList(getRawName(), getChannelName(), getUnlockLatchName(requestId)),
-                                LockPubSub.UNLOCK_MESSAGE, internalLockLeaseTime,
+                                LockPubSub.UNLOCK_MESSAGE, getRemainingHoldLeaseTime(threadId, internalLockLeaseTime),
                                 getLockName(threadId), getSubscribeService().getPublishCommand(), timeout);
     }
 

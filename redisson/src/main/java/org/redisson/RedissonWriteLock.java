@@ -114,7 +114,8 @@ public class RedissonWriteLock extends RedissonLock implements RLock {
                 "end; "
                 + "return nil;",
         Arrays.<Object>asList(getRawName(), getChannelName(), getUnlockLatchName(requestId)),
-        LockPubSub.READ_UNLOCK_MESSAGE, internalLockLeaseTime, getLockName(threadId), getSubscribeService().getPublishCommand(), timeout);
+        LockPubSub.READ_UNLOCK_MESSAGE, getRemainingHoldLeaseTime(threadId, internalLockLeaseTime),
+        getLockName(threadId), getSubscribeService().getPublishCommand(), timeout);
     }
     
     @Override

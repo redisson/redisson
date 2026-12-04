@@ -264,7 +264,8 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(leaseTime, unit, threadId);
         } else {
-            ttlRemainingFuture = tryLockInnerAsync(internalLockLeaseTime, TimeUnit.MILLISECONDS, threadId);
+            ttlRemainingFuture = tryLockInnerAsync(getServiceManager().getCfg().getLockWatchdogTimeout(),
+                    TimeUnit.MILLISECONDS, threadId);
         }
         CompletionStage<Long> s = handleNoSync(threadId, ttlRemainingFuture);
         ttlRemainingFuture = new CompletableFutureWrapper<>(s);
@@ -295,7 +296,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
         if (leaseTime > 0) {
             acquiredFuture = tryLockOnceInnerAsync(leaseTime, unit, RedisCommands.EVAL_BOOLEAN, threadId);
         } else {
-            acquiredFuture = tryLockOnceInnerAsync(internalLockLeaseTime,
+            acquiredFuture = tryLockOnceInnerAsync(getServiceManager().getCfg().getLockWatchdogTimeout(),
                     TimeUnit.MILLISECONDS, RedisCommands.EVAL_BOOLEAN, threadId);
         }
 

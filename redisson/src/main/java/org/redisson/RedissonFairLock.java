@@ -387,7 +387,7 @@ public class RedissonFairLock extends RedissonLock implements RLock {
                 "return 1; ",
                 Arrays.asList(getRawName(), threadsQueueName, timeoutSetName, getChannelName(),
                         getUnlockLatchName(requestId), aliveSetName),
-                    LockPubSub.UNLOCK_MESSAGE, internalLockLeaseTime, getLockName(threadId),
+                    LockPubSub.UNLOCK_MESSAGE, getRemainingHoldLeaseTime(threadId, internalLockLeaseTime), getLockName(threadId),
                     System.currentTimeMillis(), getSubscribeService().getPublishCommand(), timeout);
     }
 
