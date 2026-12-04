@@ -3,6 +3,8 @@ package org.redisson;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.RFuture;
 import org.redisson.api.RLock;
 import org.redisson.api.RMap;
@@ -272,6 +274,77 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
 
         Thread.sleep(2000);
         assertThat(lock.isLocked()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testLockTakenAsLeaseOfOtherThreadRunsOut(boolean withWaitTime) throws Exception {
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            for (int i = 0; i < 30; i++) {
+                String group = "class:" + i;
+                RLock other = redisson.getMultiLock(group, Arrays.asList("student:001", "student:002"));
+                RLock lock = redisson.getMultiLock(group, Arrays.asList("student:001", "student:002"));
+                holder.submit(() -> other.lock(40, TimeUnit.MILLISECONDS)).get(5, TimeUnit.SECONDS);
+
+                // Asked again without a pause, so that the lock is often taken in the last
+                // millisecond of the key: the lease of the holder is over, the key still exists
+                // and has no time left.
+                long deadline = System.currentTimeMillis() + 5000;
+                boolean acquired = false;
+                while (!acquired) {
+                    assertThat(System.currentTimeMillis()).isLessThan(deadline);
+                    if (withWaitTime) {
+                        // the script that lock() and a tryLock with a wait time use
+                        acquired = lock.tryLock(0, TimeUnit.MILLISECONDS);
+                    } else {
+                        acquired = lock.tryLock();
+                    }
+                }
+                // the key got the time of the lock taken now and does not expire under it
+                assertThat(redisson.getKeys().remainTimeToLive(group)).isPositive();
+
+                lock.unlock();
+                assertThat(lock.isLocked()).isFalse();
+            }
+        } finally {
+            holder.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testLockAfterLeaseRanOutIsReleasedByUnlock() throws InterruptedException {
+        // another multilock of the group keeps the key, and with it what a hold leaves in it
+        RLock keeper = redisson.getMultiLock("class:1000", Arrays.asList("student:003"));
+        keeper.lock();
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        lock.lock(300, TimeUnit.MILLISECONDS);
+        Thread.sleep(600);
+        assertThat(lock.isLocked()).isFalse();
+
+        // The hold with the lease is over and was never unlocked. This one is the only hold of
+        // the thread, so its unlock releases the lock.
+        lock.lock();
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+
+        keeper.unlock();
+    }
+
+    @Test
+    public void testTryLockAfterLeaseRanOutIsReleasedByUnlock() throws InterruptedException {
+        RLock keeper = redisson.getMultiLock("class:1000", Arrays.asList("student:003"));
+        keeper.lock();
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        lock.lock(300, TimeUnit.MILLISECONDS);
+        Thread.sleep(600);
+        assertThat(lock.isLocked()).isFalse();
+
+        assertThat(lock.tryLock()).isTrue();
+        lock.unlock();
+        assertThat(lock.isLocked()).isFalse();
+
+        keeper.unlock();
     }
 
     @Test

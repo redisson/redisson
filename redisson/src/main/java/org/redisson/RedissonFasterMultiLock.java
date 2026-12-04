@@ -364,6 +364,9 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                         "   redis.call('hset', KEYS[1], ARGV[i], currentThread); " +
                         "   local expireFieldName = ARGV[i]..':'..currentThread..':expire_time'" +
                         "   local expireTime = redis.call('hget', KEYS[1], expireFieldName); " +
+                        "   if(expireTime ~= false and tonumber(expireTime) < currentTime) then" +
+                        "      redis.call('hdel', KEYS[1], ARGV[i]..':'..currentThread..':lock_count'); " +
+                        "   end;" +
                         "   local newExpireTime = leaseTime + currentTime " +
                         "   if(expireTime == false or tonumber(expireTime) < newExpireTime ) then" +
                         "      redis.call('hset', KEYS[1], expireFieldName, newExpireTime); " +
@@ -372,7 +375,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                         "end; " +
                         "if(keyExist == 1) then" +
                         "   local expireTime = redis.call('pttl',KEYS[1]);" +
-                        "   if(tonumber(expireTime) > 0 and leaseTime > tonumber(expireTime)) then" +
+                        "   if(leaseTime > tonumber(expireTime)) then" +
                         "       redis.call('pexpire',KEYS[1], leaseTime);" +
                         "   end;"+
                         "else" +
@@ -418,6 +421,9 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                                 "   redis.call('hset', KEYS[1], ARGV[i], currentThread); " +
                                 "   local expireFieldName = ARGV[i]..':'..currentThread..':expire_time'" +
                                 "   local expireTime = redis.call('hget', KEYS[1], expireFieldName); " +
+                                "   if(expireTime ~= false and tonumber(expireTime) < currentTime) then" +
+                                "      redis.call('hdel', KEYS[1], ARGV[i]..':'..currentThread..':lock_count'); " +
+                                "   end;" +
                                 "   local newExpireTime = leaseTime + currentTime " +
                                 "   if(expireTime == false or tonumber(expireTime) < newExpireTime ) then" +
                                 "      redis.call('hset', KEYS[1], expireFieldName, newExpireTime); " +
@@ -426,7 +432,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
                                 "end; " +
                                 "if(keyExist == 1) then" +
                                 "   local expireTime = redis.call('pttl',KEYS[1]);" +
-                                "   if(tonumber(expireTime) > 0 and leaseTime > tonumber(expireTime)) then" +
+                                "   if(leaseTime > tonumber(expireTime)) then" +
                                 "       redis.call('pexpire',KEYS[1], leaseTime);" +
                                 "   end;"+
                                 "else" +
