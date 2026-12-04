@@ -74,7 +74,7 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
 
     @Override
     public Long lockAndGetToken(long leaseTime, TimeUnit unit) {
-        return get(lockAndGetTokenAsync());
+        return get(lockAndGetTokenAsync(leaseTime, unit));
     }
 
     public RFuture<Long> lockAndGetTokenAsync(long leaseTime, TimeUnit unit) {

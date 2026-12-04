@@ -64,4 +64,16 @@ public class RedissonFencedLockTest extends RedisDockerTest {
         }
     }
 
+    @Test
+    public void testLockAndGetTokenWithLeaseTime() throws InterruptedException {
+        RFencedLock lock = redisson.getFencedLock("lock");
+        Long token = lock.lockAndGetToken(1, TimeUnit.SECONDS);
+        assertThat(token).isEqualTo(1);
+        // taken for the lease, and not for the watchdog timeout with a renewal
+        assertThat(lock.remainTimeToLive()).isBetween(1L, 1000L);
+
+        Thread.sleep(1500);
+        assertThat(lock.isLocked()).isFalse();
+    }
+
 }
