@@ -18,7 +18,6 @@ package org.redisson.renewal;
 import org.redisson.command.CommandAsyncExecutor;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -38,8 +37,8 @@ public final class LockRenewalScheduler {
     private final int batchSize;
     private final long internalLockLeaseTime;
 
-    // one counter for every registration id: a read lock cancels in the lock and in the read lock
-    // renewal task, so an id must not name a hold of the other task
+    // one counter for the registration ids of every task. Ids are compared inside one task only
+    // (a renewal result removes the ids its round recorded), so a counter per task would do as well
     private final AtomicLong registrationCounter = new AtomicLong();
 
     long nextRegistrationId() {
@@ -83,40 +82,28 @@ public final class LockRenewalScheduler {
         }
     }
 
-    public void cancelReadLockRenewal(String name, Long threadId, Long registrationId) {
+    public void cancelReadLockRenewal(String name, Long threadId) {
         ReadLockTask rtask = readLockReference.get();
         if (rtask != null) {
-            cancel(rtask, name, threadId, registrationId);
+            rtask.cancelExpirationRenewal(name, threadId);
         }
     }
 
-    public void cancelFastMultilockRenewl(String name, Long threadId, Long registrationId) {
+    public void cancelFastMultilockRenewl(String name, Long threadId) {
         FastMultilockTask mtask = multilockReference.get();
         if (mtask != null) {
-            cancel(mtask, name, threadId, registrationId);
+            mtask.cancelExpirationRenewal(name, threadId);
         }
     }
 
-    public void cancelLockRenewal(String name, Long threadId, Long registrationId) {
+    public void cancelLockRenewal(String name, Long threadId) {
         LockTask task = reference.get();
         if (task != null) {
-            cancel(task, name, threadId, registrationId);
+            task.cancelExpirationRenewal(name, threadId);
         }
     }
 
-    /**
-     * Cancels exactly the registration the operation read when it was started. A {@code null}
-     * registration removes nothing when the thread is named — it holds no registration, and the
-     * cancel must not touch the registration of another hold of the thread — and the whole
-     * entry when the thread is not named either (forceUnlock).
-     */
-    private static void cancel(RenewalTask task, String name, Long threadId, Long registrationId) {
-        if (registrationId != null) {
-            task.cancelExpirationRenewal(name, threadId, Collections.singletonList(registrationId));
-        } else if (threadId == null) {
-            task.cancelExpirationRenewal(name, null);
-        }
-    }
+    // the three getters below are read by tests only
 
     public Long getLockRegistrationId(String name, long threadId) {
         return getRegistrationId(reference.get(), name, threadId);
@@ -128,29 +115,6 @@ public final class LockRenewalScheduler {
 
     public Long getFastMultilockRegistrationId(String name, long threadId) {
         return getRegistrationId(multilockReference.get(), name, threadId);
-    }
-
-    public Long claimLockRegistrationId(String name, long threadId) {
-        return claimRegistrationId(reference.get(), name, threadId);
-    }
-
-    public Long claimReadLockRegistrationId(String name, long threadId) {
-        return claimRegistrationId(readLockReference.get(), name, threadId);
-    }
-
-    public Long claimFastMultilockRegistrationId(String name, long threadId) {
-        return claimRegistrationId(multilockReference.get(), name, threadId);
-    }
-
-    private Long claimRegistrationId(RenewalTask task, String name, long threadId) {
-        if (task == null) {
-            return null;
-        }
-        LockEntry entry = task.name2entry.get(name);
-        if (entry == null) {
-            return null;
-        }
-        return entry.claimNewestRegistrationId(threadId);
     }
 
     private Long getRegistrationId(RenewalTask task, String name, long threadId) {

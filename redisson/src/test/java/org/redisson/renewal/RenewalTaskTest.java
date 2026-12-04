@@ -73,11 +73,11 @@ public class RenewalTaskTest {
         }.getMockInstance();
     }
 
-    // What unlockAsync does: it reads the newest id of the thread before it sends the script
-    // and cancels exactly that one when the reply arrives.
+    // What unlockAsync does: it takes the newest hold of the thread out of the renewal when it is
+    // called, before it sends the script. Its reply changes nothing here, so what a late or a
+    // repeated reply must not do is asserted on real locks, in UnlockAsyncRegistrationTest.
     private void unlock(LockTask task, long threadId) {
-        Long registrationId = task.name2entry.get(NAME).getNewestRegistrationId(threadId);
-        task.cancelExpirationRenewal(NAME, threadId, Collections.singletonList(registrationId));
+        task.cancelExpirationRenewal(NAME, threadId);
     }
 
     @Test
@@ -183,74 +183,6 @@ public class RenewalTaskTest {
         renewalReply.complete(false);
 
         assertThat(task.name2entry).doesNotContainKey(NAME);
-    }
-
-    @Test
-    public void readLockIdNamesNoHoldOfTheLockTask() {
-        LockRenewalScheduler scheduler = new LockRenewalScheduler(executor);
-        scheduler.renewLock(NAME, THREAD_ID, "lock:1:write");
-        scheduler.renewReadLock(NAME, THREAD_ID, LOCK_NAME, NAME + ":{");
-
-        // what the unlock of a read lock does: its id is cancelled in both tasks
-        Long readId = scheduler.getReadLockRegistrationId(NAME, THREAD_ID);
-        scheduler.cancelLockRenewal(NAME, THREAD_ID, readId);
-        scheduler.cancelReadLockRenewal(NAME, THREAD_ID, readId);
-
-        // the write hold of the thread in the lock task keeps its renewal
-        assertThat(scheduler.isLockRenewed(NAME, THREAD_ID)).isTrue();
-    }
-
-    @Test
-    public void cancelWithoutARegistrationCancelsNothing() {
-        LockRenewalScheduler scheduler = new LockRenewalScheduler(executor);
-        scheduler.renewLock(NAME, THREAD_ID, LOCK_NAME);
-        scheduler.renewReadLock(NAME, THREAD_ID, LOCK_NAME, NAME + ":{");
-
-        // the unlock of a lock that is not registered — like a read lock taken with a lease
-        // inside a write-locked section — has no id to name; it must cancel nothing, not the
-        // registration of another hold of the thread
-        scheduler.cancelLockRenewal(NAME, THREAD_ID, null);
-        scheduler.cancelReadLockRenewal(NAME, THREAD_ID, null);
-
-        assertThat(scheduler.isLockRenewed(NAME, THREAD_ID)).isTrue();
-        assertThat(scheduler.getReadLockRegistrationId(NAME, THREAD_ID)).isNotNull();
-    }
-
-    @Test
-    public void unlockCallbackDoesNotCancelHoldRetakenAfterTheRelease() {
-        LockTask task = new LockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
-        task.add(NAME, LOCK_NAME, THREAD_ID);
-        task.execute();
-
-        // unlockAsync reads the newest id before it sends the script
-        Long releasedId = task.name2entry.get(NAME).getNewestRegistrationId(THREAD_ID);
-
-        // the renewal result arrives after the release and removes exactly the released hold,
-        // then the thread takes the lock again before the unlock callback arrives
-        renewalReply.complete(Collections.emptyList());
-        task.add(NAME, LOCK_NAME, THREAD_ID);
-
-        // the unlock callback cancels the registration its unlock was computed for, which is
-        // gone already, so it removes nothing
-        task.cancelExpirationRenewal(NAME, THREAD_ID, Collections.singletonList(releasedId));
-
-        assertThat(task.name2entry.get(NAME).getFirstThreadId()).isEqualTo(THREAD_ID);
-    }
-
-    @Test
-    public void retriedUnlockDoesNotCancelTheOuterHold() {
-        LockTask task = new LockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
-        task.add(NAME, LOCK_NAME, THREAD_ID);
-        task.add(NAME, LOCK_NAME, THREAD_ID);
-
-        // unlockAsync reads the newest id before it sends the script. NoSyncedSlavesException
-        // runs the operation again with the same id, so the retry must remove nothing
-        Long unlockedId = task.name2entry.get(NAME).getNewestRegistrationId(THREAD_ID);
-        task.cancelExpirationRenewal(NAME, THREAD_ID, Collections.singletonList(unlockedId));
-        task.cancelExpirationRenewal(NAME, THREAD_ID, Collections.singletonList(unlockedId));
-
-        // the outer hold keeps its renewal
-        assertThat(task.name2entry.get(NAME).getRegistrationIds(THREAD_ID)).hasSize(1);
     }
 
     @Test

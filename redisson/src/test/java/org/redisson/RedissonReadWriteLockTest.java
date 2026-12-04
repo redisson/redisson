@@ -55,6 +55,18 @@ public class RedissonReadWriteLockTest extends BaseConcurrentTest {
     }
 
     @Test
+    public void testReadForceUnlockKeepsWriteLockRenewal() {
+        RReadWriteLock rw = redisson.getReadWriteLock("test");
+        rw.writeLock().lock();
+        // the script leaves a write-locked key alone, so the renewal of the write lock must stay too
+        assertThat(rw.readLock().forceUnlock()).isFalse();
+
+        RedissonLock writeLock = (RedissonLock) rw.writeLock();
+        assertThat(writeLock.isExpirationRenewalScheduled(Thread.currentThread().getId())).isTrue();
+        rw.writeLock().unlock();
+    }
+
+    @Test
     public void testReadLockExpiration() throws Exception{
         Thread thread1 = new Thread(() -> {
             RReadWriteLock rReadWriteLock = redisson.getReadWriteLock("test");

@@ -39,9 +39,9 @@ import java.util.function.Function;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The unlock cancels the registration it read before it sent the script, not the one the thread
- * holds when the reply arrives. A thread that takes the lock again while the reply is pending
- * keeps the renewal of the new hold.
+ * An unlock takes its hold out of the renewal when it is called, and its reply changes nothing
+ * there. A reply that is late or repeated by a retry, or a second unlock in flight, therefore
+ * cannot stop the renewal of another hold of the thread.
  */
 public class UnlockAsyncRegistrationTest {
 
@@ -49,11 +49,14 @@ public class UnlockAsyncRegistrationTest {
     private List<CompletableFuture<Boolean>> replies;
     private List<TimerTask> scheduledTasks;
     private CommandAsyncExecutor executor;
+    // One scheduler for every lock of a test, as in a client: a read and a write lock share it.
+    private LockRenewalScheduler renewalScheduler;
 
     @BeforeEach
     public void setUp() throws ReflectiveOperationException {
         replies = new ArrayList<>();
         scheduledTasks = new ArrayList<>();
+        renewalScheduler = null;
         MasterSlaveServersConfig config = new MasterSlaveServersConfig();
 
         PublishSubscribeService publishSubscribeService = new MockUp<PublishSubscribeService>() {
@@ -106,7 +109,10 @@ public class UnlockAsyncRegistrationTest {
 
             @Mock
             public LockRenewalScheduler getRenewalScheduler() {
-                return new LockRenewalScheduler(executor);
+                if (renewalScheduler == null) {
+                    renewalScheduler = new LockRenewalScheduler(executor);
+                }
+                return renewalScheduler;
             }
 
             @Mock
@@ -157,6 +163,13 @@ public class UnlockAsyncRegistrationTest {
                 return (RFuture<T>) new CompletableFutureWrapper<>(reply);
             }
 
+            // forceUnlock: its reply is not needed, the test looks at the renewal only
+            @Mock
+            public <T> RFuture<T> syncedEvalWithRetry(String key, Codec codec, RedisCommand<T> evalCommandType,
+                                                      String script, List<Object> keys, Object... params) {
+                return new CompletableFutureWrapper<>(new CompletableFuture<>());
+            }
+
             @Mock
             @SuppressWarnings("unchecked")
             public <T, R> RFuture<R> writeAsync(String key, Codec codec, RedisCommand<T> command, Object... params) {
@@ -186,28 +199,28 @@ public class UnlockAsyncRegistrationTest {
     }
 
     @Test
-    public void testUnlockCancelsTheHoldItReadBeforeTheScript() throws Exception {
+    public void testUnlockReplyKeepsTheHoldTakenMeanwhile() throws Exception {
         RedissonLock lock = lock();
         long threadId = Thread.currentThread().getId();
 
         // the thread holds the lock
         lock.scheduleExpirationRenewal(threadId);
 
-        // the unlock reads the id of that hold before it sends the script, the reply is pending
+        // the unlock takes that hold out of the renewal before it sends the script
         RFuture<Void> unlock = lock.unlockAsync(threadId);
+        assertThat(lock.isExpirationRenewalScheduled(threadId)).isFalse();
 
         // the script reply is still pending: the thread takes the lock again
         lock.scheduleExpirationRenewal(threadId);
-        Long retakenHold = lock.renewalScheduler.getLockRegistrationId("lock", threadId);
+        Long retakenHold = getRegistrationId(lock, threadId);
 
-        // the reply arrives: the unlock cancels the hold it read before the script,
-        // the hold taken while the reply was pending keeps the renewal
+        // the reply arrives and finds nothing to cancel, the new hold keeps the renewal
         replies.get(0).complete(true);
         unlock.toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         assertThat(lock.isExpirationRenewalScheduled(threadId)).isTrue();
         // the hold that survives is the one taken while the reply was pending
-        assertThat(lock.renewalScheduler.getLockRegistrationId("lock", threadId)).isEqualTo(retakenHold);
+        assertThat(getRegistrationId(lock, threadId)).isEqualTo(retakenHold);
     }
 
     @ParameterizedTest
@@ -225,45 +238,49 @@ public class UnlockAsyncRegistrationTest {
         lock.scheduleExpirationRenewal(threadId);
         Long outerHold = getRegistrationId(lock, threadId);
         lock.scheduleExpirationRenewal(threadId);
-        Long innerHold = getRegistrationId(lock, threadId);
 
+        // Each unlock takes a hold of its own when it is called.
         RFuture<Void> first = lock.unlockAsync(threadId);
+        assertThat(getRegistrationId(lock, threadId)).isEqualTo(outerHold);
         RFuture<Void> second = lock.unlockAsync(threadId);
+        assertThat(getRegistrationId(lock, threadId)).isNull();
 
-        // Both holds must remain registered until their replies arrive.
-        assertThat(getRegistrationId(lock, threadId)).isEqualTo(innerHold);
+        // A hold taken while both replies are pending must survive them in either order.
+        lock.scheduleExpirationRenewal(threadId);
+        Long newHold = getRegistrationId(lock, threadId);
         if (reverseReplies) {
             replies.get(1).complete(true);
-            second.toCompletableFuture().get(5, TimeUnit.SECONDS);
-            assertThat(getRegistrationId(lock, threadId)).isEqualTo(innerHold);
             replies.get(0).complete(false);
         } else {
             replies.get(0).complete(false);
-            first.toCompletableFuture().get(5, TimeUnit.SECONDS);
-            assertThat(getRegistrationId(lock, threadId)).isEqualTo(outerHold);
             replies.get(1).complete(true);
         }
         first.toCompletableFuture().get(5, TimeUnit.SECONDS);
         second.toCompletableFuture().get(5, TimeUnit.SECONDS);
 
-        // A leftover registration would renew a later acquire with an explicit lease.
+        assertThat(getRegistrationId(lock, threadId)).isNotNull().isEqualTo(newHold);
+        // And it is the only one left: a leftover registration would go on to renew a later
+        // acquire that has a lease.
+        lock.cancelExpirationRenewal(threadId);
         assertThat(getRegistrationId(lock, threadId)).isNull();
     }
 
     @Test
-    public void testRetriedUnlockDoesNotClaimAnotherHold() throws Exception {
+    public void testRetriedUnlockKeepsTheOtherHolds() throws Exception {
         RedissonLock lock = lock();
         long threadId = Thread.currentThread().getId();
         lock.scheduleExpirationRenewal(threadId);
         Long outerHold = getRegistrationId(lock, threadId);
         lock.scheduleExpirationRenewal(threadId);
 
+        // the inner hold leaves the renewal with the call; the failed attempt removes nothing more
         RFuture<Void> unlock = lock.unlockAsync(threadId);
         replies.get(0).completeExceptionally(new NoSyncedSlavesException("retry unlock"));
         assertThat(scheduledTasks).hasSize(2);
         TimerTask retry = scheduledTasks.get(scheduledTasks.size() - 1);
         assertThat(getRegistrationId(lock, threadId)).isEqualTo(outerHold);
 
+        // neither does the retry, with a hold taken before it
         lock.scheduleExpirationRenewal(threadId);
         Long newHold = getRegistrationId(lock, threadId);
         retry.run(null);
@@ -279,7 +296,7 @@ public class UnlockAsyncRegistrationTest {
     }
 
     @Test
-    public void testSettingLeaseDoesNotCancelPendingUnlockRegistration() throws Exception {
+    public void testSettingLeaseWithUnlockInFlightLeavesNoRenewal() throws Exception {
         RedissonLock lock = lock();
         long threadId = Thread.currentThread().getId();
         lock.scheduleExpirationRenewal(threadId);
@@ -292,7 +309,79 @@ public class UnlockAsyncRegistrationTest {
         replies.get(0).complete(false);
         unlock.toCompletableFuture().get(5, TimeUnit.SECONDS);
 
-        // The remaining hold has an explicit lease, so neither registration may keep renewing it.
+        // The remaining hold has an explicit lease, so no registration may keep renewing it.
         assertThat(lock.isExpirationRenewalScheduled(threadId)).isFalse();
+    }
+
+    @Test
+    public void testUnlockResetsTheLeaseTimeOnlyWhenTheLockIsReleased() throws Exception {
+        RedissonLock lock = lock();
+        long threadId = Thread.currentThread().getId();
+        long watchdogTimeout = new Config().getLockWatchdogTimeout();
+        // what an acquire with a lease leaves behind
+        lock.internalLockLeaseTime = 5000;
+
+        // the thread still holds the lock after this unlock, so its lease stays
+        RFuture<Void> inner = lock.unlockAsync(threadId);
+        replies.get(0).complete(false);
+        inner.toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertThat(lock.internalLockLeaseTime).isEqualTo(5000);
+
+        RFuture<Void> outer = lock.unlockAsync(threadId);
+        replies.get(1).complete(true);
+        outer.toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertThat(lock.internalLockLeaseTime).isEqualTo(watchdogTimeout);
+    }
+
+    @Test
+    public void testForceUnlockEndsTheRenewalAndResetsTheLeaseTime() {
+        RedissonLock lock = lock();
+        long threadId = Thread.currentThread().getId();
+        long watchdogTimeout = new Config().getLockWatchdogTimeout();
+        lock.scheduleExpirationRenewal(threadId);
+        lock.scheduleExpirationRenewal(threadId);
+        lock.internalLockLeaseTime = 5000;
+
+        // it has no reply to wait for: every hold under the name leaves the renewal, and the
+        // lease time is reset, with the call
+        lock.forceUnlockAsync();
+
+        assertThat(lock.isExpirationRenewalScheduled(threadId)).isFalse();
+        assertThat(lock.internalLockLeaseTime).isEqualTo(watchdogTimeout);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    public void testReadUnlockKeepsTheWriteLockRenewed(boolean readLockRenewed) throws Exception {
+        RedissonWriteLock writeLock = new RedissonWriteLock(executor, "lock");
+        RedissonReadLock readLock = new RedissonReadLock(executor, "lock");
+        long threadId = Thread.currentThread().getId();
+        writeLock.scheduleExpirationRenewal(threadId);
+        if (readLockRenewed) {
+            readLock.scheduleExpirationRenewal(threadId);
+        }
+        // otherwise the read lock was taken with a lease and has no registration to cancel
+
+        RFuture<Void> unlock = readLock.unlockAsync(threadId);
+        replies.get(0).complete(false);
+        unlock.toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        assertThat(getRegistrationId(readLock, threadId)).isNull();
+        assertThat(writeLock.isExpirationRenewalScheduled(threadId)).isTrue();
+    }
+
+    @Test
+    public void testReadForceUnlockKeepsTheWriteLockRenewed() {
+        RedissonWriteLock writeLock = new RedissonWriteLock(executor, "lock");
+        RedissonReadLock readLock = new RedissonReadLock(executor, "lock");
+        long threadId = Thread.currentThread().getId();
+        writeLock.scheduleExpirationRenewal(threadId);
+        readLock.scheduleExpirationRenewal(threadId);
+
+        // forceUnlock of the read lock leaves a write-locked key alone, and its renewal too
+        readLock.forceUnlockAsync();
+
+        assertThat(getRegistrationId(readLock, threadId)).isNull();
+        assertThat(writeLock.isExpirationRenewalScheduled(threadId)).isTrue();
     }
 }

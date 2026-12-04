@@ -19,15 +19,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  *
@@ -38,10 +35,10 @@ public class LockEntry {
 
     final Queue<Long> threadsQueue = new ConcurrentLinkedQueue<>();
     // every acquire of a thread registers its hold under an id of its own, so the holds of a thread
-    // are its ids and a cancel names the ids it removes, which makes it idempotent
+    // are its ids. A renewal result removes the ids its round recorded, so a result that arrives
+    // late cannot remove a hold taken after the round started
     final Map<Long, Deque<Long>> threadId2registration = new ConcurrentHashMap<>();
     final Map<Long, String> threadId2lockName = new ConcurrentHashMap<>();
-    private final Set<Long> claimedRegistrations = ConcurrentHashMap.newKeySet();
 
     LockEntry() {
         super();
@@ -74,26 +71,6 @@ public class LockEntry {
         return ids.peekLast();
     }
 
-    /**
-     * Claims the newest registration not already assigned to an unlock. The hold stays
-     * registered until the reply arrives, so a pending unlock does not stop its renewal.
-     */
-    public Long claimNewestRegistrationId(long threadId) {
-        AtomicReference<Long> claimed = new AtomicReference<>();
-        threadId2registration.computeIfPresent(threadId, (t, ids) -> {
-            Iterator<Long> iter = ids.descendingIterator();
-            while (iter.hasNext()) {
-                Long id = iter.next();
-                if (claimedRegistrations.add(id)) {
-                    claimed.set(id);
-                    break;
-                }
-            }
-            return ids;
-        });
-        return claimed.get();
-    }
-
     public void addThreadId(long threadId, String lockName, long registrationId) {
         threadId2registration.compute(threadId, (t, ids) -> {
             if (ids == null) {
@@ -108,13 +85,12 @@ public class LockEntry {
 
     /**
      * Removes exactly the given registrations. An id that the thread no longer holds removes
-     * nothing, so a cancel that is repeated, or arrives after the thread released and took the
-     * lock again, cannot remove another hold.
+     * nothing, so a renewal result that arrives after the thread released and took the lock
+     * again cannot remove the new hold.
      */
     public void removeRegistrations(long threadId, Collection<Long> registrationIds) {
         threadId2registration.computeIfPresent(threadId, (t, ids) -> {
             ids.removeAll(registrationIds);
-            claimedRegistrations.removeAll(registrationIds);
             if (ids.isEmpty()) {
                 removeThread(threadId);
                 return null;

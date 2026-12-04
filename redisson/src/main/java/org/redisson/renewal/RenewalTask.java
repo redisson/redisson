@@ -56,10 +56,9 @@ abstract class RenewalTask implements TimerTask {
 
     final LongSupplier registrationIdGenerator;
 
-    // Every acquire registers its hold under an id of its own, so a cancel names the registration
-    // it removes (see cancelExpirationRenewal). The ids come from one counter of the scheduler:
-    // a read lock cancels in the lock and in the read lock renewal task, so an id must not name
-    // a hold of the other task.
+    // Every acquire registers its hold under an id of its own. A renewal round records the ids it
+    // is computed for, and its result removes exactly those (see cancelExpirationRenewal). The ids
+    // come from the scheduler, and are compared with the ids of this task only.
     long nextRegistrationId() {
         return registrationIdGenerator.getAsLong();
     }
@@ -157,8 +156,9 @@ abstract class RenewalTask implements TimerTask {
     }
 
     /**
-     * Cancels the hold the thread took last. The cancels that do not name a registration remove
-     * that one, or the whole entry when no thread is named either (forceUnlock).
+     * Takes the hold the thread took last out of the renewal, or the whole entry when no thread is
+     * named (forceUnlock). An unlock calls this when it starts, so the holds of a thread are equal
+     * for it and it needs no id. Only a renewal result, which arrives later, names ids.
      */
     void cancelExpirationRenewal(String name, Long threadId) {
         name2entry.compute(name, (unused, task) -> {

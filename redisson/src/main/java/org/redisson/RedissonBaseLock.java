@@ -74,31 +74,32 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     }
 
     /**
-     * Cancels the renewal of the holds of the thread for the operations that do not come from an
-     * unlock: {@code forceUnlock} and {@code setLeaseTimeIfNotSet}. Final so that a subclass
-     * cannot override it and be skipped by the unlock by accident, which routes through the
-     * three-argument method.
+     * Takes one hold of the thread out of the renewal, or every hold under the name when the
+     * thread is not named (forceUnlock). A subclass that is renewed by another task overrides it
+     * and cancels there only.
      */
-    protected final void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
-        if (threadId == null) {
-            cancelExpirationRenewal(null, unlockResult, null);
-        } else {
-            cancelExpirationRenewal(threadId, unlockResult, claimRegistrationId(threadId));
-        }
+    protected void cancelExpirationRenewal(Long threadId) {
+        renewalScheduler.cancelLockRenewal(getRawName(), threadId);
     }
 
     /**
-     * Cancels the renewal of the holds of the thread.
-     *
-     * @param registrationId the registration this cancel removes, read when the operation that
-     *          cancels was started. {@code null} removes the whole entry when the thread is not
-     *          named either (forceUnlock), and removes nothing when the thread is named: it holds
-     *          no registration then, and the cancel must not touch the registration of another
-     *          hold of the thread, like the write lock of a write-locked section that unlocked a
-     *          read lock taken with a lease.
+     * Called with the result of an unlock: {@code true} when it released the lock, {@code false}
+     * when the thread still holds it, {@code null} when it did not hold it or the unlock failed.
+     * The renewal is not touched here: the unlock took its hold out of it before it sent the
+     * script.
      */
-    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult, Long registrationId) {
-        renewalScheduler.cancelLockRenewal(getRawName(), threadId, registrationId);
+    protected void resetLeaseTime(Boolean unlockResult) {
+    }
+
+    /**
+     * Cancels and resets in one step, for {@code forceUnlock}, which passes {@code null}, and
+     * {@code setLeaseTimeIfNotSet}, which passes {@code false}: unlike an unlock they have no
+     * reply to wait for between the two. Final so that a subclass cannot override it and be
+     * skipped by the unlock by accident, which calls the two methods above at different times.
+     */
+    protected final void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
+        cancelExpirationRenewal(threadId);
+        resetLeaseTime(unlockResult);
     }
 
     protected final <T> RFuture<T> evalWriteSyncedNoRetryAsync(String key, Codec codec, RedisCommand<T> evalCommandType, String script, List<Object> keys, Object... params) {
@@ -183,20 +184,15 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     @Override
     public RFuture<Void> unlockAsync(long threadId) {
         String requestId = getServiceManager().generateId();
-        // Claim one registration before sending the script, so overlapping unlocks cannot name
-        // the same hold. A retry reuses this id and a later acquire keeps its own registration.
-        Long registrationId = claimRegistrationId(threadId);
-        return getServiceManager().execute(() -> unlockAsync0(threadId, requestId, registrationId));
+
+        cancelExpirationRenewal(threadId);
+        return getServiceManager().execute(() -> unlockAsync0(threadId, requestId));
     }
 
-    protected Long claimRegistrationId(long threadId) {
-        return renewalScheduler.claimLockRegistrationId(getRawName(), threadId);
-    }
-
-    private RFuture<Void> unlockAsync0(long threadId, String requestId, Long registrationId) {
+    private RFuture<Void> unlockAsync0(long threadId, String requestId) {
         CompletionStage<Boolean> future = unlockInnerAsync(threadId, requestId);
         CompletionStage<Void> f = future.handle((res, e) -> {
-            cancelExpirationRenewal(threadId, res, registrationId);
+            resetLeaseTime(res);
 
             if (e != null) {
                 if (e instanceof CompletionException) {
