@@ -49,6 +49,24 @@
                 <artifactId>testcontainers</artifactId>
                 <version>2.0.5</version>
             </dependency>
+
+            <!-- the docker-java version Testcontainers 2.0.5 is built on; quarkus-bom 3.29.4 manages 3.4.2,
+                 which lacks classes Testcontainers 2.0.5 loads, so no container could start -->
+            <dependency>
+                <groupId>com.github.docker-java</groupId>
+                <artifactId>docker-java-api</artifactId>
+                <version>3.7.1</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.docker-java</groupId>
+                <artifactId>docker-java-transport</artifactId>
+                <version>3.7.1</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.docker-java</groupId>
+                <artifactId>docker-java-transport-zerodep</artifactId>
+                <version>3.7.1</version>
+            </dependency>
         </dependencies>
      </dependencyManagement>
 

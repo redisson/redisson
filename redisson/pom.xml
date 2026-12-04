@@ -263,6 +263,15 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- for org.redisson.config.JacksonCodecsFeature, which only the native-image builder loads -->
+        <dependency>
+            <groupId>org.graalvm.sdk</groupId>
+            <artifactId>nativeimage</artifactId>
+            <version>25.0.5</version>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>com.fasterxml.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-ion</artifactId>

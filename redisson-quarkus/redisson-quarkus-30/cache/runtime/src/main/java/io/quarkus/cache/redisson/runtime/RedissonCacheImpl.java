@@ -19,6 +19,7 @@ import io.quarkus.arc.Arc;
 import io.quarkus.cache.runtime.AbstractCache;
 import io.smallrye.mutiny.Uni;
 import org.redisson.RedissonObject;
+import org.redisson.api.RLock;
 import org.redisson.api.RMap;
 import org.redisson.api.RMapCache;
 import org.redisson.api.RMapCacheNative;
@@ -27,6 +28,7 @@ import org.redisson.api.RedissonClient;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -177,13 +179,67 @@ public class RedissonCacheImpl extends AbstractCache implements RedissonCache {
     @Override
     public <K, V> Uni<V> get(K key, Function<K, V> valueLoader) {
         Objects.requireNonNull(key, NULL_KEYS_NOT_SUPPORTED_MSG);
-        return Uni.createFrom().completionStage((Supplier<CompletionStage<V>>) () -> map.computeIfAbsentAsync(key, valueLoader));
+        return Uni.createFrom().completionStage((Supplier<CompletionStage<V>>) () -> computeIfAbsent(key, valueLoader));
     }
 
     @Override
     public <K, V> Uni<V> getAsync(K key, Function<K, Uni<V>> valueLoader) {
         Objects.requireNonNull(key, NULL_KEYS_NOT_SUPPORTED_MSG);
-        return Uni.createFrom().completionStage((Supplier<CompletionStage<V>>) () -> map.computeIfAbsentAsync(key, (Function<K, V>) o -> valueLoader.apply(o).await().indefinitely()));
+        return Uni.createFrom().completionStage((Supplier<CompletionStage<V>>) () -> computeIfAbsent(key,
+                o -> valueLoader.apply(o).await().indefinitely()));
+    }
+
+    private <K, V> CompletionStage<V> computeIfAbsent(K key, Function<K, V> valueLoader) {
+        long ttl = cacheInfo.expireAfterWrite.orElse(Duration.ZERO).toMillis();
+        long maxIdleTime = cacheInfo.expireAfterAccess.orElse(Duration.ZERO).toMillis();
+
+        CompletionStage<V> stage;
+        if (maxIdleTime > 0 || ttl > 0) {
+            if (mapCacheNative != null) {
+                stage = mapCacheNative.computeIfAbsentAsync(key, Duration.ofMillis(ttl), valueLoader);
+            } else if (maxIdleTime == 0) {
+                stage = mapCache.computeIfAbsentAsync(key, Duration.ofMillis(ttl), valueLoader);
+            } else {
+                RLock lock = mapCache.getLock(key);
+                long threadId = Thread.currentThread().getId();
+                ExecutorService executor = ((RedissonObject) map).getServiceManager().getExecutor();
+                stage = lock.lockAsync(threadId).thenCompose(r -> {
+                    CompletionStage<V> f = mapCache.getAsync(key).thenCompose(oldValue -> {
+                        if (oldValue != null) {
+                            return CompletableFuture.completedFuture((V) oldValue);
+                        }
+
+                        return CompletableFuture.supplyAsync(() -> valueLoader.apply(key), executor)
+                                .thenCompose(newValue -> {
+                                    if (newValue == null) {
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    return mapCache.putIfAbsentAsync(key, newValue, ttl, TimeUnit.MILLISECONDS,
+                                                                        maxIdleTime, TimeUnit.MILLISECONDS)
+                                            .thenApply(storedValue -> {
+                                                if (storedValue != null) {
+                                                    return (V) storedValue;
+                                                }
+                                                return newValue;
+                                            });
+                                });
+                    });
+                    return f.whenComplete((v, e) -> lock.unlockAsync(threadId));
+                });
+            }
+        } else {
+            stage = map.computeIfAbsentAsync(key, valueLoader);
+        }
+
+        CompletableFuture<V> result = new CompletableFuture<>();
+        stage.whenComplete((value, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+            } else {
+                result.complete(value);
+            }
+        });
+        return result;
     }
 
     @Override

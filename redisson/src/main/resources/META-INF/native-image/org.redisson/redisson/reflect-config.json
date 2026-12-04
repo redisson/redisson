@@ -1,9 +1,5 @@
 [
 {
-  "name": "org.redisson.codec.JsonJacksonCodec",
-  "allDeclaredConstructors":true
-},
-{
   "name": "org.redisson.codec.Kryo5Codec",
   "allDeclaredConstructors":true
 },

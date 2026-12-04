@@ -607,7 +607,7 @@ public class ConfigSupport {
             @Override
             public Object construct(Node node) {
                 try {
-                    Class<?> c = Class.forName("org.redisson.codec.JsonJacksonCodec");
+                    Class<?> c = getClassForName(codecName(node));
                     return c.getDeclaredConstructor(Set.class).newInstance(readAllowedClasses(node));
                 } catch (Exception e) {
                     throw new RuntimeException(e);
@@ -619,7 +619,7 @@ public class ConfigSupport {
             @Override
             public Object construct(Node node) {
                 try {
-                    Class<?> c = Class.forName("org.redisson.codec.JsonJackson3Codec");
+                    Class<?> c = getClassForName(codecName(node));
                     return c.getDeclaredConstructor(Set.class).newInstance(readAllowedClasses(node));
                 } catch (Exception e) {
                     throw new RuntimeException(e);
