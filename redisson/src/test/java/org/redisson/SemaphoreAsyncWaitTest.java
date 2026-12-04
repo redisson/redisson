@@ -121,6 +121,10 @@ public class SemaphoreAsyncWaitTest {
             }
 
             @Mock
+            public void timeout(CompletableFuture<?> promise) {
+            }
+
+            @Mock
             public void timeout(CompletableFuture<?> promise, long timeout) {
             }
         }.getMockInstance();
@@ -277,6 +281,68 @@ public class SemaphoreAsyncWaitTest {
 
         assertThat(timeouts).hasSize(1);
         assertThat(timeouts.get(0).delay).isGreaterThan(moreThan).isLessThanOrEqualTo(atMost);
+    }
+
+    @Test
+    public void testExpirationTimeoutTakesItsListenerOut() throws Exception {
+        // no permit, the nearest permit expires in 5 seconds, the wait time is 10 seconds
+        reply = ":" + (System.currentTimeMillis() + 5_000);
+        CompletableFuture<?> future = tryAcquireAsync(true, 10_000);
+        FakeTimeout due = timeouts.stream()
+                .filter(timeout -> !timeout.isCancelled())
+                .min(Comparator.comparingLong(timeout -> timeout.delay))
+                .orElseThrow();
+
+        // that permit has expired and another waiter got it: the timeout retries, no other permit expires
+        reply = null;
+        due.expire();
+        due.run();
+        int sent = scriptsSent;
+
+        // a permit is released: the message polls one listener, and it is the one of the waiting attempt
+        entry.tryRunListener();
+
+        assertThat(scriptsSent).isEqualTo(sent + 1);
+        assertThat(future).isNotDone();
+    }
+
+    @Test
+    public void testAcquireAsyncExpirationTimeoutTakesItsListenerOut() throws Exception {
+        // no permit, the nearest permit expires in 5 seconds
+        reply = ":" + (System.currentTimeMillis() + 5_000);
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .acquireAsync().toCompletableFuture();
+        assertThat(timeouts).hasSize(1);
+
+        // that permit has expired and another waiter got it: the timeout retries, no other permit expires
+        reply = null;
+        timeouts.get(0).expire();
+        timeouts.get(0).run();
+        assertThat(timeouts).hasSize(1);
+        int sent = scriptsSent;
+
+        // a permit is released: the message polls one listener, and it is the one of the waiting attempt
+        entry.tryRunListener();
+
+        assertThat(scriptsSent).isEqualTo(sent + 1);
+        assertThat(future).isNotDone();
+    }
+
+    @Test
+    public void testAcquireAsyncPolledListenerRetriesOnceWhenTheExpirationTimeoutExpiredFirst() throws Exception {
+        reply = ":" + (System.currentTimeMillis() + 5_000);
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .acquireAsync().toCompletableFuture();
+        assertThat(timeouts).hasSize(1);
+        int sent = scriptsSent;
+
+        // netty has marked the timeout expired, and before its task runs a message polls the listener
+        timeouts.get(0).expire();
+        entry.tryRunListener();
+        timeouts.get(0).run();
+
+        assertThat(scriptsSent).isEqualTo(sent + 1);
+        assertThat(future).isNotDone();
     }
 
     @ParameterizedTest

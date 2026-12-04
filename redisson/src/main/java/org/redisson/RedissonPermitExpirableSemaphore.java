@@ -263,25 +263,29 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             }
 
             CompletableFuture<List<String>> res = new CompletableFuture<>();
-            Timeout scheduledFuture;
-            if (nearestTimeout != null) {
-                scheduledFuture = getServiceManager().newTimeout(timeout -> {
-                    CompletableFuture<List<String>> r = acquireAsync(permits, entry, leaseTime, timeUnit);
-                    commandExecutor.transfer(r, res);
-                }, nearestTimeout, TimeUnit.MILLISECONDS);
-            } else {
-                scheduledFuture = null;
-            }
-
+            AtomicBoolean executed = new AtomicBoolean();
+            AtomicReference<Timeout> futureRef = new AtomicReference<>();
             Runnable listener = () -> {
-                if (scheduledFuture != null && !scheduledFuture.cancel()) {
-                    entry.getLatch().release();
-                    return;
+                executed.set(true);
+                if (futureRef.get() != null) {
+                    futureRef.get().cancel();
                 }
                 CompletableFuture<List<String>> r = acquireAsync(permits, entry, leaseTime, timeUnit);
                 commandExecutor.transfer(r, res);
             };
             entry.addListener(listener);
+
+            // The timeout of the nearest permit expiration continues only if it takes the listener out.
+            // A listener left in the entry would be polled by a later message in place of a waiting one
+            if (nearestTimeout != null && !executed.get()) {
+                Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
+                    if (entry.removeListener(listener)) {
+                        CompletableFuture<List<String>> r = acquireAsync(permits, entry, leaseTime, timeUnit);
+                        commandExecutor.transfer(r, res);
+                    }
+                }, nearestTimeout, TimeUnit.MILLISECONDS);
+                futureRef.set(scheduledFuture);
+            }
             return res;
         });
     }
