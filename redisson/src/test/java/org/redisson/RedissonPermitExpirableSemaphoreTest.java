@@ -706,6 +706,80 @@ public class RedissonPermitExpirableSemaphoreTest extends BaseConcurrentTest {
     }
 
     @Test
+    public void testAcquireAsyncCancelledWaiterTakesNoPermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter = s.acquireAsync();
+        Thread.sleep(300);
+
+        assertThat(waiter.cancel(true)).isTrue();
+        s.release(id);
+
+        // the permit is free and stays free
+        Awaitility.await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(3))
+                .untilAsserted(() -> assertThat(s.availablePermits()).isEqualTo(1));
+        assertThat(s.tryAcquire(1, TimeUnit.SECONDS)).isNotNull();
+    }
+
+    @Test
+    public void testAcquireAsyncCancelledWaiterPassesWakeUpOn() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter1 = s.acquireAsync();
+        Thread.sleep(300);
+        RFuture<String> waiter2 = s.acquireAsync();
+        Thread.sleep(300);
+
+        waiter1.cancel(true);
+        s.release(id);
+
+        String id2 = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertThat(id2).isNotNull();
+        s.release(id2);
+        assertThat(s.availablePermits()).isEqualTo(1);
+    }
+
+    @Test
+    public void testTryAcquireAsyncWithWaitTimeCancelledWaiterTakesNoPermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter = s.tryAcquireAsync(10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        assertThat(waiter.cancel(true)).isTrue();
+        s.release(id);
+
+        // the permit is free and stays free
+        Awaitility.await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(3))
+                .untilAsserted(() -> assertThat(s.availablePermits()).isEqualTo(1));
+        assertThat(s.tryAcquire(1, TimeUnit.SECONDS)).isNotNull();
+    }
+
+    @Test
+    public void testAcquireAsyncListCancelledWaiterTakesNoPermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<List<String>> waiter = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        assertThat(waiter.cancel(true)).isTrue();
+        s.release(id);
+
+        // the permit is free and stays free
+        Awaitility.await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(3))
+                .untilAsserted(() -> assertThat(s.availablePermits()).isEqualTo(1));
+        assertThat(s.tryAcquire(1, TimeUnit.SECONDS)).isNotNull();
+    }
+
+    @Test
     public void testReleaseOfTwoPermitsWakesTwoAsyncWaiters() throws Exception {
         RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
         s.trySetPermits(2);
