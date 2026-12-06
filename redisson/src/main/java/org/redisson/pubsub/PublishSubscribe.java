@@ -20,8 +20,10 @@ import org.redisson.client.BaseRedisPubSubListener;
 import org.redisson.client.ChannelName;
 import org.redisson.client.RedisPubSubListener;
 import org.redisson.client.codec.LongCodec;
+import org.redisson.client.protocol.pubsub.PubSubType;
 import org.redisson.misc.AsyncSemaphore;
 
+import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -124,6 +126,17 @@ abstract class PublishSubscribe<E extends PubSubEntry<E>> {
                 if (!value.getPromise().complete(value)) {
                     if (value.getPromise().isCompletedExceptionally()) {
                         entries.remove(entryName);
+
+                        // The caller stopped waiting just before the subscription was handed over, so nobody holds it.
+                        // Its listener is removed here, while the channel lock is still held.
+                        // Then the channel is unsubscribed if it is left without a listener
+                        ChannelName cn = new ChannelName(channelName);
+                        r.removeListener(cn, listener);
+                        PubSubType type = PubSubType.UNSUBSCRIBE;
+                        if (service.isShardingSupported()) {
+                            type = PubSubType.SUNSUBSCRIBE;
+                        }
+                        service.removeListenerAsync(type, Collections.singletonList(cn));
                     }
                 }
             });
