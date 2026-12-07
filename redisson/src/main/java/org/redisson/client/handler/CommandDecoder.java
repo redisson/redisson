@@ -111,7 +111,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
 
             int endIndex;
             if (data instanceof CommandsData) {
-                endIndex = skipBatchCommand(in, (CommandsData) data, state());
+                endIndex = skipBatchCommand(in, (CommandsData) data);
             } else {
                 endIndex = skipCommand(in);
             }
@@ -125,12 +125,12 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         }
     }
 
-    private int skipBatchCommand(ByteBuf in, CommandsData data, State state) throws IOException {
-        boolean repliesOff = isResultSkipped(in, data, state);
+    private int skipBatchCommand(ByteBuf in, CommandsData data) throws IOException {
+        boolean repliesOff = isResultSkipped(in, data);
 
         in.markReaderIndex();
         // The same walk as in decodeCommandBatch(), so that both read the same replies.
-        for (int i = state.getBatchIndex(); i < data.getCommands().size(); i = nextReplyIndex(data, repliesOff, i)) {
+        for (int i = 0; i < data.getCommands().size(); i = nextReplyIndex(data, repliesOff, i)) {
             skipDecode(in);
         }
         int endIndex = in.readerIndex();
@@ -162,13 +162,6 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             return size - 1;
         }
         return size;
-    }
-
-    private boolean isResultSkipped(ByteBuf in, CommandsData data, State state) throws IOException {
-        if (state.getBatchResultSkipped() == null) {
-            state.setBatchResultSkipped(isResultSkipped(in, data));
-        }
-        return state.getBatchResultSkipped();
     }
 
     private boolean isResultSkipped(ByteBuf in, CommandsData data) throws IOException {
@@ -278,7 +271,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         } else if (data instanceof CommandsData) {
             CommandsData commands = (CommandsData) data;
             try {
-                decodeCommandBatch(channel, in, commands, state);
+                decodeCommandBatch(channel, in, commands);
             } catch (Exception e) {
                 in.readerIndex(endIndex);
                 sendNext(channel);
@@ -305,25 +298,19 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         state(null);
     }
 
-    private void decodeCommandBatch(Channel channel, ByteBuf in, CommandsData commandBatch, State state) throws Exception {
+    private void decodeCommandBatch(Channel channel, ByteBuf in, CommandsData commandBatch) throws Exception {
         List<CommandData<?, ?>> commands = commandBatch.getCommands();
-        int i = state.getBatchIndex();
-        boolean repliesOff = isResultSkipped(in, commandBatch, state);
+        boolean repliesOff = isResultSkipped(in, commandBatch);
         // Reply suppression was asked for, but Redis answers every command:
         // CLIENT REPLY OFF was refused, or its transaction was not executed.
         boolean repliesKept = commandBatch.isSkipResult() && !repliesOff;
 
-        Throwable error = state.getBatchError();
-        while (in.writerIndex() > in.readerIndex()) {
+        Throwable error = null;
+        Throwable replyOffError = null;
+        // skipBatchCommand() waited for every reply of the batch, so one pass reads them all.
+        for (int i = 0; i < commands.size(); i = nextReplyIndex(commandBatch, repliesOff, i)) {
             CommandData<Object, Object> commandData = null;
 
-            if (commands.size() == i) {
-                break;
-            }
-
-            checkpoint();
-            state.setBatchIndex(i);
-            
             int endIndex = skipCommand(in);
             try {
                 
@@ -333,7 +320,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                     if (i == indexOfReplyOff(commands) && in.getByte(in.readerIndex()) == '-') {
                         in.readByte();
                         String reason = readString(in, StandardCharsets.US_ASCII);
-                        state.setReplyOffError(new RedisException(reason));
+                        replyOffError = new RedisException(reason);
                         if (!replyOffWarningLogged) {
                             replyOffWarningLogged = true;
                             // readString() stops at the first CR, so only a bare LF can break the log line.
@@ -343,7 +330,6 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                     }
                     in.readerIndex(endIndex);
                     commands.get(i).getPromise().complete(null);
-                    i++;
                     continue;
                 }
                 boolean exec = RedisCommands.EXEC.getName().equals(cmd.getName());
@@ -368,7 +354,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
 
                 State replyState = new State();
                 if (exec && commandBatch.isQueued()) {
-                    replyState.setReplyOffError(state.getReplyOffError());
+                    replyState.setReplyOffError(replyOffError);
                 }
                 decode(in, commandData, null, channel, skipConvertor, commandsData, 0, replyState);
 
@@ -395,25 +381,17 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                 } else if (error != commandData.cause()) {
                     error.addSuppressed(commandData.cause());
                 }
-
-                state.setBatchError(error);
             }
-            i = nextReplyIndex(commandBatch, repliesOff, i);
         }
 
-        if (i == commands.size()) {
-            CompletableFuture<Void> promise = commandBatch.getPromise();
-            if (error != null) {
-                promise.completeExceptionally(error);
-            } else {
-                promise.complete(null);
-            }
-            
-            sendNext(channel);
+        CompletableFuture<Void> promise = commandBatch.getPromise();
+        if (error != null) {
+            promise.completeExceptionally(error);
         } else {
-            checkpoint();
-            state.setBatchIndex(i);
+            promise.complete(null);
         }
+
+        sendNext(channel);
     }
 
     protected void decode(ByteBuf in, CommandData<Object, Object> data, List<Object> parts,
