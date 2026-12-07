@@ -147,10 +147,15 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         if (!repliesOff) {
             return i + 1;
         }
-        // With replies off Redis answers CLIENT REPLY ON only, and the first command takes that reply.
-        if (batch.isQueued() && i == 0) {
+        int offIndex = indexOfReplyOff(batch.getCommands());
+        if (i < offIndex) {
+            // ASKING is sent before CLIENT REPLY OFF and has its own reply.
+            return i + 1;
+        }
+        // With replies off Redis answers CLIENT REPLY ON only, and CLIENT REPLY OFF takes that reply.
+        if (batch.isQueued() && i == offIndex) {
             // CLIENT REPLY OFF is queued before EXEC and has its own QUEUED reply.
-            return 1;
+            return i + 1;
         }
         if (batch.isSyncSlaves() && i != size - 1) {
             // WAIT or WAITAOF is the last command and is sent after CLIENT REPLY ON.
@@ -170,11 +175,21 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         if (!data.isSkipResult()) {
             return false;
         }
+        // Only CLIENT REPLY OFF in this request turns the replies off. A batch that is sent again
+        // leaves out the commands that are done, CLIENT REPLY OFF among them: Redis then answers
+        // every command, whatever the first reply is.
+        int offIndex = indexOfReplyOff(data.getCommands());
+        if (offIndex == -1) {
+            return false;
+        }
 
         int startIndex = in.readerIndex();
         try {
+            for (int i = 0; i < offIndex; i++) {
+                skipDecode(in); // the reply of ASKING, which is sent before CLIENT REPLY OFF
+            }
             // A rejected CLIENT REPLY OFF leaves replies enabled for every command.
-            if (in.getByte(startIndex) == '-') {
+            if (in.getByte(in.readerIndex()) == '-') {
                 return false;
             }
             if (!data.isQueued()) {
@@ -315,7 +330,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                 RedisCommand<?> cmd = commands.get(i).getCommand();
                 if (repliesKept && RedisCommands.CLIENT_REPLY.equals(cmd)) {
                     // Suppression is an optimization. Its rejection must not fail writes that Redis executed.
-                    if (i == 0 && in.getByte(in.readerIndex()) == '-') {
+                    if (i == indexOfReplyOff(commands) && in.getByte(in.readerIndex()) == '-') {
                         in.readByte();
                         String reason = readString(in, StandardCharsets.US_ASCII);
                         state.setReplyOffError(new RedisException(reason));
@@ -489,6 +504,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             if (data != null) {
                 data.tryFailure(new RedisAskException(slot, new RedisURI(scheme + "://" + addr)));
             }
+        } else if (data == null) {
+            onError(channel, error);
         } else if (error.startsWith("TRYAGAIN")) {
             data.tryFailure(new RedisTryAgainException(error
                     + ". channel: " + channel + " data: " + data));
@@ -529,15 +546,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             data.tryFailure(new RedisNoReplicasException(error
                     + ". channel: " + channel + " data: " + data));
         } else {
-            if (data != null) {
-                RedisException exception = new RedisException(error + ". channel: " + channel + " command: " + LogHelper.toString(data));
-                if (error.startsWith("EXECABORT") && state.getReplyOffError() != null) {
-                    exception.initCause(state.getReplyOffError());
-                }
-                data.tryFailure(exception);
-            } else {
-                onError(channel, error);
+            RedisException exception = new RedisException(error + ". channel: " + channel + " command: " + LogHelper.toString(data));
+            if (error.startsWith("EXECABORT") && state.getReplyOffError() != null) {
+                exception.initCause(state.getReplyOffError());
             }
+            data.tryFailure(exception);
         }
     }
 
@@ -555,6 +568,16 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     private int indexOfMulti(List<CommandData<?, ?>> commands) {
         for (int i = 0; i < commands.size(); i++) {
             if (RedisCommands.MULTI.getName().equals(commands.get(i).getCommand().getName())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int indexOfReplyOff(List<CommandData<?, ?>> commands) {
+        for (int i = 0; i < commands.size(); i++) {
+            CommandData<?, ?> command = commands.get(i);
+            if (RedisCommands.CLIENT_REPLY.equals(command.getCommand()) && "OFF".equals(command.getParams()[0])) {
                 return i;
             }
         }

@@ -1,6 +1,8 @@
 package org.redisson.client.handler;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.local.LocalChannel;
 import io.netty.util.CharsetUtil;
 import java.io.IOException;
@@ -16,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.ArgumentsProvider;
 import org.junit.jupiter.params.provider.ArgumentsSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.client.ChannelName;
 import org.redisson.client.RedisClientConfig;
 import org.redisson.client.RedisConnection;
@@ -30,6 +33,7 @@ import org.redisson.client.protocol.decoder.ObjectDecoder;
 import org.redisson.client.protocol.pubsub.PubSubStatusMessage;
 import org.redisson.client.protocol.pubsub.PubSubType;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -223,5 +227,23 @@ class CommandPubSubDecoderTest {
     //THEN
     assertNotEquals(multiDecoder.getDecoder(null, 0, null, 0), actualDecoder);
     assertEquals(ByteArrayCodec.INSTANCE.getValueDecoder(), actualDecoder);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"NOAUTH Authentication required.", "LOADING Redis is loading the dataset in memory"})
+  void testErrorReplyWithoutCommand(String error) {
+    // GIVEN
+    RedisClientConfig config = new RedisClientConfig().setAddress("redis://127.0.0.1:6379")
+                                                      .setExecutor(new ForkJoinPool());
+    EmbeddedChannel channel = new EmbeddedChannel(new CommandsQueuePubSub(), new CommandPubSubDecoder(config));
+    try {
+      // WHEN the reply to SUBSCRIBE is an error: no command waits for a reply on a pub/sub connection
+      // THEN
+      assertDoesNotThrow(() -> channel.writeInbound(
+          Unpooled.copiedBuffer("-" + error + "\r\n", CharsetUtil.UTF_8)));
+    } finally {
+      channel.finishAndReleaseAll();
+      config.getExecutor().shutdown();
+    }
   }
 }

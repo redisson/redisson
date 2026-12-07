@@ -11,7 +11,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.client.RedisException;
+import org.redisson.client.RedisMovedException;
+import org.redisson.client.RedisWaitException;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.CommandData;
 import org.redisson.client.protocol.CommandsData;
@@ -34,7 +37,11 @@ class CommandDecoderBatchTest {
     }
 
     private enum Prefix {
-        NONE, ASKING, REFUSED_REPLY_OFF
+        NONE, ASKING, REFUSED_REPLY_OFF, ASKING_AND_REFUSED_REPLY_OFF
+    }
+
+    private enum Retry {
+        ASK, MOVED, SYNC
     }
 
     private EmbeddedChannel channel;
@@ -218,18 +225,21 @@ class CommandDecoderBatchTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"NONE, 0", "NONE, 1", "ASKING, 0", "ASKING, 1", "REFUSED_REPLY_OFF, 0", "REFUSED_REPLY_OFF, 1"})
+    @CsvSource({"NONE, 0", "NONE, 1", "ASKING, 0", "ASKING, 1", "REFUSED_REPLY_OFF, 0", "REFUSED_REPLY_OFF, 1",
+            "ASKING_AND_REFUSED_REPLY_OFF, 0", "ASKING_AND_REFUSED_REPLY_OFF, 1"})
     void testExecResultsReachTheirCommands(Prefix prefix, int fragmentSize) {
         CommandData<Long, Long> increment = command(RedisCommands.INCR, "counter");
         CommandData<Object, Object> value = command(RedisCommands.GET, "key");
         String refusal = "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n";
+        boolean asking = prefix == Prefix.ASKING || prefix == Prefix.ASKING_AND_REFUSED_REPLY_OFF;
+        boolean refused = prefix == Prefix.REFUSED_REPLY_OFF || prefix == Prefix.ASKING_AND_REFUSED_REPLY_OFF;
         List<CommandData<?, ?>> commands = new ArrayList<>();
         String replies = "";
-        if (prefix == Prefix.ASKING) {
+        if (asking) {
             commands.add(command(RedisCommands.ASKING));
             replies += "+OK\r\n";
         }
-        if (prefix == Prefix.REFUSED_REPLY_OFF) {
+        if (refused) {
             commands.add(command(RedisCommands.CLIENT_REPLY, "OFF"));
             replies += refusal;
         }
@@ -239,12 +249,11 @@ class CommandDecoderBatchTest {
         commands.add(command(RedisCommands.EXEC));
         // Redis 8.10.3: one element in the EXEC reply for each command after MULTI.
         replies += "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:5\r\n$1\r\na\r\n";
-        if (prefix == Prefix.REFUSED_REPLY_OFF) {
+        if (refused) {
             commands.add(command(RedisCommands.CLIENT_REPLY, "ON"));
             replies += refusal;
         }
-        CommandsData batch = new CommandsData(new CompletableFuture<>(), commands,
-                prefix == Prefix.REFUSED_REPLY_OFF, true, false, false);
+        CommandsData batch = new CommandsData(new CompletableFuture<>(), commands, refused, true, false, false);
         CommandData<String, String> ping = command(RedisCommands.PING);
         channel.writeOutbound(batch, ping);
 
@@ -253,6 +262,144 @@ class CommandDecoderBatchTest {
         assertThat(batch.getPromise()).isCompleted();
         assertThat(increment.getPromise()).isCompletedWithValue(5L);
         assertThat(value.getPromise()).isCompletedWithValue("a");
+        assertThat(ping.getPromise()).isCompletedWithValue("PONG");
+        assertThat(channel.attr(CommandsQueue.COMMANDS_QUEUE).get()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ASK, 0", "ASK, 1", "MOVED, 0", "MOVED, 1", "SYNC, 0", "SYNC, 1"})
+    void testRetriedSkipResultBatchReadsEveryReply(Retry retry, int fragmentSize) {
+        // A batch that is sent again leaves out the commands that are done: CLIENT REPLY OFF and ON
+        // after a rejected CLIENT REPLY OFF, CLIENT REPLY OFF only after an accepted one.
+        // Nothing turns the replies off then, and Redis answers every command.
+        CommandData<Void, Void> first = command(RedisCommands.SET, "key1", "value");
+        CommandData<Void, Void> second = command(RedisCommands.SET, "key2", "value");
+        CommandData<Long, Long> increment = command(RedisCommands.INCR, "counter");
+        List<CommandData<?, ?>> commands = new ArrayList<>();
+        String replies;
+        Class<? extends Throwable> failure = null;
+        if (retry == Retry.ASK) {
+            commands.add(command(RedisCommands.ASKING));
+            commands.add(first);
+            commands.add(second);
+            // Redis 8.10.3, importing node: ASKING is valid for one command only.
+            replies = "+OK\r\n+OK\r\n-MOVED 15891 127.0.0.1:7002\r\n";
+            failure = RedisMovedException.class;
+        } else if (retry == Retry.MOVED) {
+            commands.add(first);
+            commands.add(second);
+            replies = "+OK\r\n+OK\r\n";
+        } else {
+            commands.add(increment);
+            commands.add(command(RedisCommands.CLIENT_REPLY, "ON"));
+            commands.add(command(RedisCommands.WAITAOF, 1, 1, 50));
+            replies = ":5\r\n+OK\r\n-ERR WAITAOF cannot be used when numlocal is set but appendonly is disabled.\r\n";
+            failure = RedisWaitException.class;
+        }
+        CommandsData batch = new CommandsData(new CompletableFuture<>(), commands, true, false, false, retry == Retry.SYNC);
+        CommandData<String, String> ping = command(RedisCommands.PING);
+        CommandData<Integer, Integer> cardinality = command(RedisCommands.SCARD_INT, "set");
+        channel.writeOutbound(batch, ping, cardinality);
+
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            receive(replies + "+PONG\r\n:5\r\n", fragmentSize);
+            assertThat(logs.getWarnLogs()).isEmpty();
+        }
+
+        if (failure == null) {
+            assertThat(batch.getPromise()).isCompletedWithValue(null);
+        } else {
+            // The executor sends the batch again only if it sees this error.
+            assertThat(batch.getPromise()).isCompletedExceptionally();
+            assertThatThrownBy(() -> batch.getPromise().getNow(null)).hasCauseInstanceOf(failure);
+        }
+        if (retry == Retry.SYNC) {
+            assertThat(increment.getPromise()).isCompletedWithValue(5L);
+        } else {
+            assertThat(first.getPromise()).isCompletedWithValue(null);
+        }
+        if (retry == Retry.MOVED) {
+            assertThat(second.getPromise()).isCompletedWithValue(null);
+        }
+        assertThat(ping.getPromise()).isCompletedWithValue("PONG");
+        assertThat(cardinality.getPromise()).isCompletedWithValue(5);
+        assertThat(channel.attr(CommandsQueue.COMMANDS_QUEUE).get()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, 0", "false, 1", "true, 0", "true, 1"})
+    void testAskingBeforeReplyOffPreservesFollowingReplies(boolean refused, int fragmentSize) {
+        List<CommandData<?, ?>> commands = new ArrayList<>();
+        commands.add(command(RedisCommands.ASKING));
+        commands.add(command(RedisCommands.CLIENT_REPLY, "OFF"));
+        commands.add(command(RedisCommands.SET, "key", "value"));
+        commands.add(command(RedisCommands.CLIENT_REPLY, "ON"));
+        CommandsData batch = new CommandsData(new CompletableFuture<>(), commands, true, false, false, false);
+        // ASKING is sent before CLIENT REPLY OFF, so Redis always answers it.
+        String replies = "+OK\r\n+OK\r\n";
+        if (refused) {
+            String refusal = "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n";
+            replies = "+OK\r\n" + refusal + "+OK\r\n" + refusal;
+        }
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            assertRejectedBatch(batch, replies, fragmentSize, false);
+            if (refused) {
+                assertThat(logs.getWarnLogs()).satisfiesExactly(message -> assertThat(message)
+                        .contains("CLIENT REPLY OFF", "NOPERM", "client|reply"));
+            } else {
+                assertThat(logs.getWarnLogs()).isEmpty();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "TRYAGAIN Multiple keys request during rehashing of slot",
+            "LOADING Redis is loading the dataset in memory",
+            "OOM command not allowed when used memory > 'maxmemory'.",
+            "ERR -OOM command not allowed",
+            "NOAUTH Authentication required.",
+            "WRONGPASS invalid username-password pair or user is disabled.",
+            "CLUSTERDOWN Hash slot not served",
+            "MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to 'no'.",
+            "BUSY Redis is busy running a script.",
+            "WAIT cannot be used with replica instances.",
+            "READONLY You can't write against a read only replica.",
+            "NOSCRIPT No matching script.",
+            "NOREPLICAS Not enough good replicas to write."
+    })
+    void testErrorReplyWithoutCommandIsReported(String error) {
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            // No command waits for a reply.
+            receive("-" + error + "\r\n", 0);
+            assertThat(logs.getErrorLogs()).satisfiesExactly(message -> assertThat(message).contains(error));
+        }
+
+        CommandData<String, String> ping = command(RedisCommands.PING);
+        channel.writeOutbound(ping);
+        receive("+PONG\r\n", 0);
+        assertThat(ping.getPromise()).isCompletedWithValue("PONG");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "1"})
+    void testErrorOfCommandQueuedInTransactionIsReported(int fragmentSize) {
+        CommandsData batch = new CommandsData(new CompletableFuture<>(),
+                List.of(command(RedisCommands.MULTI), command(RedisCommands.SET, "key", "value"), command(RedisCommands.EXEC)),
+                false, true, false, false);
+        CommandData<String, String> ping = command(RedisCommands.PING);
+        channel.writeOutbound(batch, ping);
+
+        try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+            // Redis 8.10.3 with maxmemory reached. The reply to a queued command has no command of its own.
+            receive("+OK\r\n-OOM command not allowed when used memory > 'maxmemory'.\r\n"
+                    + "-EXECABORT Transaction discarded because of previous errors.\r\n+PONG\r\n", fragmentSize);
+            assertThat(logs.getErrorLogs()).satisfiesExactly(message -> assertThat(message)
+                    .contains("OOM command not allowed"));
+        }
+
+        assertThat(batch.getPromise()).isCompletedExceptionally();
+        assertThatThrownBy(() -> batch.getPromise().getNow(null)).hasMessageContaining("EXECABORT");
         assertThat(ping.getPromise()).isCompletedWithValue("PONG");
         assertThat(channel.attr(CommandsQueue.COMMANDS_QUEUE).get()).isEmpty();
     }
