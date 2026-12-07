@@ -17,6 +17,7 @@ import org.redisson.misc.Hash;
 import org.testcontainers.containers.GenericContainer;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -801,6 +802,41 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
         Assertions.assertTrue(lock.isHeldByCurrentThread());
         lock.unlock();
         Assertions.assertFalse(lock.isHeldByCurrentThread());
+    }
+
+    @Test
+    public void testIsHeldByThreadChecksEveryMember() throws Exception {
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            // one member, held by another thread
+            RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001"));
+            long holderId = holder.submit(() -> {
+                lock.lock();
+                return Thread.currentThread().getId();
+            }).get(5, TimeUnit.SECONDS);
+            assertThat(lock.isHeldByThread(holderId)).isTrue();
+            assertThat(lock.isHeldByCurrentThread()).isFalse();
+            assertThat(lock.isHeldByThread(holderId + 1000)).isFalse();
+
+            // three members, and this thread holds all but one of them, each one in turn
+            List<Object> members = Arrays.asList("student:002", "student:003", "student:004");
+            RLock all = redisson.getMultiLock("class:1000", members);
+            for (Object missing : members) {
+                List<Object> others = new ArrayList<>(members);
+                others.remove(missing);
+                RLock two = redisson.getMultiLock("class:1000", others);
+                two.lock();
+                assertThat(two.isHeldByCurrentThread()).isTrue();
+                assertThat(all.isHeldByCurrentThread()).isFalse();
+                two.unlock();
+            }
+
+            all.lock();
+            assertThat(all.isHeldByCurrentThread()).isTrue();
+            all.unlock();
+        } finally {
+            holder.shutdownNow();
+        }
     }
 
     @Test
