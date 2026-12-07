@@ -472,7 +472,7 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
             params.add("");
         }
 
-        return commandExecutor.evalWriteAsync(getName(), codec, RedisCommands.EVAL_BOOLEAN,
+        return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                   "local cv = redis.call('get', KEYS[1]) " +
                         "if (ARGV[1] == 'E' and cv == ARGV[2]) " +
                             "or (ARGV[1] == 'EN' and cv == false) " +
@@ -487,7 +487,7 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
                             "return 1 " +
                         "end " +
                         "return 0 ",
-                Collections.singletonList(getName()),
+                Collections.singletonList(getRawName()),
                 params.toArray());
     }
 
@@ -495,7 +495,7 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
         V newValue = args.getNewValue();
 
         List<Object> params = new ArrayList<>();
-        params.add(getName());
+        params.add(getRawName());
         params.add(encode(newValue));
         params.add(command);
         params.add(value);
@@ -508,7 +508,7 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
             params.add(args.getExpireAt().toEpochMilli());
         }
 
-        return commandExecutor.writeAsync(getName(), StringCodec.INSTANCE, RedisCommands.SET_BOOLEAN, params.toArray());
+        return commandExecutor.writeAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.SET_BOOLEAN, params.toArray());
     }
 
     @Override
@@ -530,9 +530,9 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
             case UNEXPECTED:
                 return compareAndDeleteUnexpectedAsync(params.getValue());
             case EXPECTED_DIGEST:
-                return commandExecutor.writeAsync(getName(), codec, RedisCommands.DELEX, getName(), "IFDEQ", params.getDigest());
+                return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.DELEX, getRawName(), "IFDEQ", params.getDigest());
             case UNEXPECTED_DIGEST:
-                return commandExecutor.writeAsync(getName(), codec, RedisCommands.DELEX, getName(), "IFDNE", params.getDigest());
+                return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.DELEX, getRawName(), "IFDNE", params.getDigest());
             default:
                 throw new IllegalArgumentException("Unknown mode: " + params.getConditionType());
         }
@@ -546,9 +546,9 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
                     "return 1 " +
                 "end " +
                 "return 0 ";
-        return commandExecutor.evalWriteAsync(getName(), codec, RedisCommands.EVAL_BOOLEAN,
+        return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                 script,
-                Collections.singletonList(getName()), encode(expected));
+                Collections.singletonList(getRawName()), encode(expected));
     }
 
     private RFuture<Boolean> compareAndDeleteUnexpectedAsync(V unexpected) {
@@ -559,9 +559,9 @@ public class RedissonBucket<V> extends RedissonExpirable implements RBucket<V> {
                     "return 1 " +
                 "end " +
                 "return 0 ";
-        return commandExecutor.evalWriteAsync(getName(), codec, RedisCommands.EVAL_BOOLEAN,
+        return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                 script,
-                Collections.singletonList(getName()), encode(unexpected));
+                Collections.singletonList(getRawName()), encode(unexpected));
     }
 
 }
