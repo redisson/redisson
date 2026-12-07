@@ -1043,6 +1043,11 @@ public final class CronExpression implements Serializable, Cloneable {
         } catch (DateTimeException e) {
             return next;
         }
+        // The corrections below read the rules of the zone id. A TimeZone built with its own rules (for example a
+        // SimpleTimeZone under a region id) does not follow them, so leave its result as it is.
+        if (!zone.hasSameRules(TimeZone.getTimeZone(zoneId))) {
+            return next;
+        }
         ZoneRules rules = zoneId.getRules();
         Instant after = afterTime.toInstant();
 
@@ -1075,8 +1080,27 @@ public final class CronExpression implements Serializable, Cloneable {
         return next;
     }
 
+    /**
+     * Like the wildcard jobs of cron, which are the only ones run again in a repeated hour: true when the minutes or
+     * hours field is written with <code>*</code> or an increment (<code>/</code>) and matches more than one value. A
+     * list of fixed times such as <code>0,30</code> is not a wildcard.
+     */
     private boolean isWildcardSchedule() {
-        return hours.subSet(0, 24).size() == 24 || minutes.subSet(0, 60).size() > 1 || seconds.subSet(0, 60).size() > 1;
+        StringTokenizer fields = new StringTokenizer(cronExpression, " \t", false);
+        for (int i = 0; i <= HOUR && fields.hasMoreTokens(); i++) {
+            String field = fields.nextToken();
+            if (i == MINUTE && isWildcardField(field) && minutes.subSet(0, 60).size() > 1) {
+                return true;
+            }
+            if (i == HOUR && isWildcardField(field) && hours.subSet(0, 24).size() > 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isWildcardField(String field) {
+        return field.indexOf('*') >= 0 || field.indexOf('/') >= 0;
     }
 
     private Date getTimeAfter(Date afterTime, TimeZone zone) {

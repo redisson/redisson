@@ -74,9 +74,54 @@ public class CronExpressionTest {
         }
     }
 
+    @Test
+    public void testRunsListOfFixedTimesOnceWhenClocksGoBack() {
+        // Europe/Berlin fell back on 2025-10-26 at 03:00 CEST (01:00Z) to 02:00 CET
+        assertThat(fireTimes("0 0,30 2 * * ?", "Europe/Berlin", "2025-10-25T22:00:00Z", "2025-10-26T22:00:00Z"))
+                .containsExactly(Instant.parse("2025-10-26T01:00:00Z"), Instant.parse("2025-10-26T01:30:00Z"));
+
+        assertThat(fireTimes("0 15,45 1 * * ?", "America/New_York", "2025-11-02T00:00:00Z", "2025-11-03T00:00:00Z"))
+                .containsExactly(Instant.parse("2025-11-02T06:15:00Z"), Instant.parse("2025-11-02T06:45:00Z"));
+
+        // an increment that matches a single minute is a fixed time too
+        assertThat(fireTimes("0 45/30 1 * * ?", "America/New_York", "2025-11-02T00:00:00Z", "2025-11-03T00:00:00Z"))
+                .containsExactly(Instant.parse("2025-11-02T06:45:00Z"));
+
+        // a list in the minutes field with the hours field written as a range of fixed hours
+        assertThat(fireTimes("0 0,30 1-2 * * ?", "America/New_York", "2025-11-02T04:00:00Z", "2025-11-02T08:00:00Z"))
+                .containsExactly(Instant.parse("2025-11-02T06:00:00Z"), Instant.parse("2025-11-02T06:30:00Z"),
+                        Instant.parse("2025-11-02T07:00:00Z"), Instant.parse("2025-11-02T07:30:00Z"));
+    }
+
+    @Test
+    public void testIncrementInFixedHourRunsThroughRepeatedHour() {
+        // an increment in the minutes field is a wildcard, even when the hour is fixed: both 01:xx hours
+        assertThat(fireTimes("0 0/30 1 * * ?", "America/New_York", "2025-11-02T00:00:00Z", "2025-11-03T00:00:00Z"))
+                .containsExactly(Instant.parse("2025-11-02T05:00:00Z"), Instant.parse("2025-11-02T05:30:00Z"),
+                        Instant.parse("2025-11-02T06:00:00Z"), Instant.parse("2025-11-02T06:30:00Z"));
+    }
+
+    @Test
+    public void testTimeZoneWithOwnRulesUnderRegionIdIsNotCorrected() {
+        // fixed UTC-5 without daylight saving, under the id of a zone that has it
+        TimeZone zone = new java.util.SimpleTimeZone(-5 * 3600 * 1000, "America/New_York");
+        List<Instant> fireTimes = fireTimes("0 0/5 1 * * ?", zone, "2025-11-01T12:00:00Z", "2025-11-03T12:00:00Z");
+
+        // 01:00-01:55 at UTC-5 on each day, nothing else
+        assertThat(fireTimes).hasSize(24);
+        for (int i = 0; i < 12; i++) {
+            assertThat(fireTimes.get(i)).isEqualTo(Instant.parse("2025-11-02T06:00:00Z").plusSeconds(300L * i));
+            assertThat(fireTimes.get(12 + i)).isEqualTo(Instant.parse("2025-11-03T06:00:00Z").plusSeconds(300L * i));
+        }
+    }
+
     private static List<Instant> fireTimes(String cron, String timeZone, String from, String to) {
+        return fireTimes(cron, TimeZone.getTimeZone(timeZone), from, to);
+    }
+
+    private static List<Instant> fireTimes(String cron, TimeZone timeZone, String from, String to) {
         CronExpression cronExpression = new CronExpression(cron);
-        cronExpression.setTimeZone(TimeZone.getTimeZone(timeZone));
+        cronExpression.setTimeZone(timeZone);
         Instant end = Instant.parse(to);
         List<Instant> fireTimes = new ArrayList<>();
         Date next = cronExpression.getNextValidTimeAfter(Date.from(Instant.parse(from)));
