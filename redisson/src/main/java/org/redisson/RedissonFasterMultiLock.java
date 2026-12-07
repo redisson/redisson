@@ -583,18 +583,24 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
         List<Object> params = new ArrayList<>();
         params.add(LockPubSub.UNLOCK_MESSAGE);
         params.add(getSubscribeService().getPublishCommand());
+        params.add(System.currentTimeMillis());
         params.addAll(fields);
         return commandExecutor.syncedEvalWithRetry(getRawName(), LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
-                "local removeCount = 0;" +
-                        "for i=3, #ARGV, 1 do " +
+                        "local unlocked = 0;" +
+                        "for i=4, #ARGV, 1 do " +
                         "    local lockName = redis.call('hget', KEYS[1], ARGV[i]); " +
-                        "    local count = redis.call('HDEL', KEYS[1], ARGV[i]); " +
-                        "    redis.call('HDEL', KEYS[1], ARGV[i]..':'..lockName..':expire_time'); " +
-                        "    redis.call('HDEL', KEYS[1], ARGV[i]..':'..lockName..':lock_count'); " +
-                        "    removeCount = removeCount+count;" +
+                        "    if(lockName ~= false) then " +
+                        "        local expireTime = redis.call('hget', KEYS[1], ARGV[i]..':'..lockName..':expire_time'); " +
+                        "        if(expireTime ~= false and tonumber(expireTime) >= tonumber(ARGV[3])) then " +
+                        "            unlocked = 1;" +
+                        "        end;" +
+                        "        redis.call('HDEL', KEYS[1], ARGV[i]); " +
+                        "        redis.call('HDEL', KEYS[1], ARGV[i]..':'..lockName..':expire_time'); " +
+                        "        redis.call('HDEL', KEYS[1], ARGV[i]..':'..lockName..':lock_count'); " +
+                        "    end;" +
                         "end; " +
                         "redis.call(ARGV[2], KEYS[2], ARGV[1]); "+
-                        "return removeCount; ",
+                        "return unlocked; ",
                 Arrays.asList(getRawName(), getChannelName()),
                 params.toArray());
     }

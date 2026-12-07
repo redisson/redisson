@@ -98,6 +98,44 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
         assertThat(mapCache.isExists()).isFalse();
     }
     @Test
+    public void testForceUnlockResult() throws Exception {
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            // nobody holds it, and the group does not exist
+            assertThat(lock.forceUnlock()).isFalse();
+
+            holder.submit(() -> lock.lock()).get(5, TimeUnit.SECONDS);
+            assertThat(lock.forceUnlock()).isTrue();
+            assertThat(lock.isLocked()).isFalse();
+            assertThat(redisson.getKeys().countExists("class:1000")).isZero();
+
+            // one of the two members is held, in a group that holds another lock
+            RLock one = redisson.getMultiLock("class:1000", Arrays.asList("student:002"));
+            RLock other = redisson.getMultiLock("class:1000", Arrays.asList("student:003"));
+            holder.submit(() -> {
+                one.lock();
+                other.lock();
+            }).get(5, TimeUnit.SECONDS);
+            assertThat(lock.forceUnlock()).isTrue();
+            assertThat(one.isLocked()).isFalse();
+            assertThat(other.isLocked()).isTrue();
+            // nobody holds its members now, in a group that exists
+            assertThat(lock.forceUnlock()).isFalse();
+            assertThat(other.isLocked()).isTrue();
+
+            // a lock whose lease ran out is not locked
+            one.lock(200, TimeUnit.MILLISECONDS);
+            Thread.sleep(400);
+            assertThat(one.forceUnlock()).isFalse();
+
+            assertThat(other.forceUnlock()).isTrue();
+        } finally {
+            holder.shutdownNow();
+        }
+    }
+
+    @Test
     public void testRenewExpiration() throws InterruptedException {
         String group = "class:1000";
         String field1 = "student:001";
