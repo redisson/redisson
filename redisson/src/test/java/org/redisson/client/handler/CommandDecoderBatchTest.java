@@ -33,6 +33,10 @@ class CommandDecoderBatchTest {
         NONE, WAIT, WAITAOF
     }
 
+    private enum Prefix {
+        NONE, ASKING, REFUSED_REPLY_OFF
+    }
+
     private EmbeddedChannel channel;
 
     @BeforeEach
@@ -211,6 +215,46 @@ class CommandDecoderBatchTest {
             assertRejectedBatch(batch, replies, 1, queued);
             assertThat(logs.getWarnLogs()).hasSize(2);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"NONE, 0", "NONE, 1", "ASKING, 0", "ASKING, 1", "REFUSED_REPLY_OFF, 0", "REFUSED_REPLY_OFF, 1"})
+    void testExecResultsReachTheirCommands(Prefix prefix, int fragmentSize) {
+        CommandData<Long, Long> increment = command(RedisCommands.INCR, "counter");
+        CommandData<Object, Object> value = command(RedisCommands.GET, "key");
+        String refusal = "-NOPERM User limited has no permissions to run the 'client|reply' command\r\n";
+        List<CommandData<?, ?>> commands = new ArrayList<>();
+        String replies = "";
+        if (prefix == Prefix.ASKING) {
+            commands.add(command(RedisCommands.ASKING));
+            replies += "+OK\r\n";
+        }
+        if (prefix == Prefix.REFUSED_REPLY_OFF) {
+            commands.add(command(RedisCommands.CLIENT_REPLY, "OFF"));
+            replies += refusal;
+        }
+        commands.add(command(RedisCommands.MULTI));
+        commands.add(increment);
+        commands.add(value);
+        commands.add(command(RedisCommands.EXEC));
+        // Redis 8.10.3: one element in the EXEC reply for each command after MULTI.
+        replies += "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:5\r\n$1\r\na\r\n";
+        if (prefix == Prefix.REFUSED_REPLY_OFF) {
+            commands.add(command(RedisCommands.CLIENT_REPLY, "ON"));
+            replies += refusal;
+        }
+        CommandsData batch = new CommandsData(new CompletableFuture<>(), commands,
+                prefix == Prefix.REFUSED_REPLY_OFF, true, false, false);
+        CommandData<String, String> ping = command(RedisCommands.PING);
+        channel.writeOutbound(batch, ping);
+
+        receive(replies + "+PONG\r\n", fragmentSize);
+
+        assertThat(batch.getPromise()).isCompleted();
+        assertThat(increment.getPromise()).isCompletedWithValue(5L);
+        assertThat(value.getPromise()).isCompletedWithValue("a");
+        assertThat(ping.getPromise()).isCompletedWithValue("PONG");
+        assertThat(channel.attr(CommandsQueue.COMMANDS_QUEUE).get()).isEmpty();
     }
 
     private void assertRejectedBatch(CommandsData batch, String replies, int fragmentSize, boolean failed) {
