@@ -326,8 +326,9 @@ public class TasksRunnerService implements RemoteExecutorService {
             }
             
             T task;
-            if (params.getLambdaBody() != null) {
-                ByteArrayInputStream is = new ByteArrayInputStream(params.getLambdaBody());
+            byte[] lambdaBody = params.getLambdaBody();
+            if (lambdaBody != null && lambdaBody.length > 0) {
+                ByteArrayInputStream is = new ByteArrayInputStream(lambdaBody);
                 
                 //set thread context class loader to be the classLoaderCodec.getClassLoader() variable as there could be reflection
                 //done while reading from input stream which reflection will use thread class loader to load classes on demand

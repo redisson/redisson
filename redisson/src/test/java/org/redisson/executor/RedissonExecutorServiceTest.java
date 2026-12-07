@@ -1,5 +1,8 @@
 package org.redisson.executor;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import mockit.Invocation;
 import mockit.Mock;
 import mockit.MockUp;
@@ -18,9 +21,11 @@ import org.redisson.api.listener.MessageListener;
 import nl.altindag.log.LogCaptor;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.handler.CommandDecoder;
+import org.redisson.codec.JsonJackson3Codec;
 import org.redisson.config.Config;
 import org.redisson.config.NameMapper;
 import org.redisson.config.RedissonNodeConfig;
+import org.redisson.executor.params.TaskParameters;
 
 import java.io.Serializable;
 import java.time.Duration;
@@ -293,6 +298,31 @@ public class RedissonExecutorServiceTest extends RedisDockerTest {
         RExecutorFuture<?> future = e.submit(new RunnableTask());
         future.toCompletableFuture().get(1, TimeUnit.SECONDS);
         redisson.shutdown();
+    }
+
+    private abstract static class EmptyLambdaBodyMixin {
+
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        abstract byte[] getLambdaBody();
+
+        @JsonSetter(nulls = Nulls.AS_EMPTY)
+        abstract void setLambdaBody(byte[] lambdaBody);
+    }
+
+    @Test
+    public void testEmptyLambdaBody() throws InterruptedException, ExecutionException, TimeoutException {
+        JsonJackson3Codec codec = new JsonJackson3Codec();
+        codec = new JsonJackson3Codec(codec.getObjectMapper().rebuild()
+                .addMixIn(TaskParameters.class, EmptyLambdaBodyMixin.class)
+                .build());
+        RExecutorService executor = redisson.getExecutorService("emptyLambdaBody", codec);
+        executor.registerWorkers(WorkerOptions.defaults());
+        try {
+            assertThat(executor.submit(new CallableTask()).get(10, TimeUnit.SECONDS))
+                    .isEqualTo(CallableTask.RESULT);
+        } finally {
+            executor.deregisterWorkers();
+        }
     }
 
     @Test
