@@ -493,6 +493,78 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
     }
 
     @Test
+    public void testLeaseInsideHoldWithoutLeaseIsKept() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            lock.lock();
+            // taken again for a lease, inside the hold the watchdog keeps
+            lock.lock(200, TimeUnit.MILLISECONDS);
+            lock.unlock();
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByCurrentThread()).isTrue();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:001", "student:002")).isFalse();
+
+            lock.lockAsync(200, TimeUnit.MILLISECONDS, Thread.currentThread().getId())
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            lock.unlock();
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByCurrentThread()).isTrue();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:001", "student:002")).isFalse();
+
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testLeaseOfOtherLockOfGroupIsApplied() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            RLock leased = r.getMultiLock("class:1000", Arrays.asList("student:003", "student:004"));
+            lock.lock();
+            // another lock of the group: not a hold inside the one the watchdog keeps
+            leased.lock(300, TimeUnit.MILLISECONDS);
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(leased.isHeldByCurrentThread()).isFalse();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:003", "student:004")).isTrue();
+            assertThat(lock.isHeldByCurrentThread()).isTrue();
+
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testLeaseInsideHoldWithoutLeaseIsNotApplied() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            lock.lock();
+            lock.lock(60, TimeUnit.SECONDS);
+            lock.unlock();
+
+            // the hold that is left is the watchdog's: its timeout is on the group, not the lease
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(lock.isHeldByCurrentThread()).isTrue();
+            assertThat(r.getKeys().remainTimeToLive("class:1000")).isBetween(1L, (long) SHORT_WATCHDOG_TIMEOUT);
+
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
     public void testIsHeldAndIsLockedByThread(){
         String group = "class:1000";
         String field1 = "student:001";

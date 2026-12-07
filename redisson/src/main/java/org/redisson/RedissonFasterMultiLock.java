@@ -285,15 +285,16 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     }
 
     private Long tryAcquire(long leaseTime, TimeUnit unit, long threadId) {
-        Long ttl = get(getServiceManager().execute(() -> tryAcquireAsync(leaseTime, unit, threadId, false)));
-        if (ttl == null && leaseTime <= 0) {
+        long lease = getAcquireLeaseTime(leaseTime, threadId);
+        Long ttl = get(getServiceManager().execute(() -> tryAcquireAsync(lease, unit, threadId, false)));
+        if (ttl == null && lease <= 0) {
             scheduleExpirationRenewal(threadId);
         }
         return ttl;
     }
 
     private RFuture<Long> tryAcquireAsync0(long leaseTime, TimeUnit unit, long threadId) {
-        return getServiceManager().execute(() -> tryAcquireAsync(leaseTime, unit, threadId, true));
+        return getServiceManager().execute(() -> tryAcquireAsync(getAcquireLeaseTime(leaseTime, threadId), unit, threadId, true));
     }
 
     private RFuture<Boolean> tryAcquireOnceAsync(long leaseTime, TimeUnit unit, long threadId, boolean scheduleRenewal) {
@@ -337,6 +338,11 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     @Override
     protected void scheduleExpirationRenewal(long threadId) {
         renewalScheduler.renewFastMultiLock(getRawName(), threadId, getLockName(threadId), fields);
+    }
+
+    @Override
+    protected boolean isExpirationRenewalScheduled(long threadId) {
+        return renewalScheduler.isFastMultilockRenewed(getRawName(), threadId, fields);
     }
 
     private <T> RFuture<T> tryLockOnceInnerAsync(long leaseTime, TimeUnit unit, RedisStrictCommand<T> command, long threadId) {

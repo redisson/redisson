@@ -136,6 +136,15 @@ public final class LockRenewalScheduler {
         return isRenewed(readLockReference.get(), name, threadId);
     }
 
+    public boolean isFastMultilockRenewed(String name, long threadId, Collection<String> fields) {
+        FastMultilockTask task = multilockReference.get();
+        if (task == null) {
+            return false;
+        }
+        FastMultilockEntry entry = (FastMultilockEntry) task.name2entry.get(name);
+        return entry != null && entry.getRegistrationIdsByFields(threadId).containsKey(fields);
+    }
+
     private boolean isRenewed(RenewalTask task, String name, long threadId) {
         if (task == null) {
             return false;
