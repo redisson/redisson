@@ -125,7 +125,7 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
     }
 
     public RFuture<Long> tryLockAndGetTokenAsync() {
-        return tryLockAndGetTokenAsync(-1, null);
+        return tryLockAndGetTokenAsync(0, TimeUnit.MILLISECONDS);
     }
 
     @Override

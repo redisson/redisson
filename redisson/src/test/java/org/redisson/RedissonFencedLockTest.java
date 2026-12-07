@@ -34,6 +34,7 @@ public class RedissonFencedLockTest extends RedisDockerTest {
 
         Long token4 = lock.tryLockAndGetToken();
         assertThat(token4).isEqualTo(5);
+        lock.unlock();
     }
 
     @Test
@@ -61,6 +62,31 @@ public class RedissonFencedLockTest extends RedisDockerTest {
             holder.shutdownNow();
             executor1.shutdownNow();
             executor2.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testTryLockAndGetTokenDoesNotWait() throws Exception {
+        RFencedLock lock = redisson.getFencedLock("lock");
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            holder.submit(() -> lock.lock()).get();
+
+            // held by another thread: no token, and no wait for the lock
+            assertThat(lock.tryLockAndGetTokenAsync().toCompletableFuture().get(3, TimeUnit.SECONDS)).isNull();
+            assertThat(lock.tryLockAndGetToken()).isNull();
+            assertThat(lock.isHeldByCurrentThread()).isFalse();
+
+            holder.submit(() -> lock.unlock()).get();
+
+            // free: taken without a lease, so the lock is renewed
+            Long token = lock.tryLockAndGetToken();
+            assertThat(token).isEqualTo(2);
+            assertThat(lock.remainTimeToLive()).isGreaterThan(20000);
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            holder.shutdownNow();
         }
     }
 
