@@ -58,7 +58,7 @@ public final class LockRenewalScheduler {
     }
 
     public void renewFastMultiLock(String name, Long threadId, String lockName, Collection<String> fields) {
-        multilockReference.compareAndSet(null, new FastMultilockTask(internalLockLeaseTime, executor, this::nextRegistrationId));
+        multilockReference.compareAndSet(null, new FastMultilockTask(internalLockLeaseTime, executor, batchSize, this::nextRegistrationId));
         FastMultilockTask task = multilockReference.get();
         task.add(name, lockName, threadId, fields);
     }
@@ -89,10 +89,10 @@ public final class LockRenewalScheduler {
         }
     }
 
-    public void cancelFastMultilockRenewl(String name, Long threadId) {
+    public void cancelFastMultilockRenewl(String name, Long threadId, Collection<String> fields) {
         FastMultilockTask mtask = multilockReference.get();
         if (mtask != null) {
-            mtask.cancelExpirationRenewal(name, threadId);
+            mtask.cancelFieldsRenewal(name, threadId, fields);
         }
     }
 

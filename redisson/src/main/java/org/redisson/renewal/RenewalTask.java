@@ -201,7 +201,7 @@ abstract class RenewalTask implements TimerTask {
         });
     }
 
-    private void removeSlotName(String name) {
+    void removeSlotName(String name) {
         if (executor.getServiceManager().isClusterSetup()) {
             int slot = executor.getConnectionManager().calcSlot(name);
             slot2names.computeIfPresent(slot, (k, v) -> {

@@ -347,6 +347,150 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
         keeper.unlock();
     }
 
+    // true if another thread can take the members now
+    private boolean isFreeForOtherThread(RedissonClient r, String group, String... members) throws Exception {
+        ExecutorService other = Executors.newSingleThreadExecutor();
+        try {
+            return other.submit(() -> {
+                RLock lock = r.getMultiLock(group, Arrays.<Object>asList(members));
+                boolean acquired = lock.tryLock();
+                if (acquired) {
+                    lock.unlock();
+                }
+                return acquired;
+            }).get(5, TimeUnit.SECONDS);
+        } finally {
+            other.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testEveryHolderOfGroupIsRenewed() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            // two threads hold different members of one group, both without a lease
+            RLock first = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            RLock second = r.getMultiLock("class:1000", Arrays.asList("student:003", "student:004"));
+            holder.submit(() -> first.lock()).get(5, TimeUnit.SECONDS);
+            second.lock();
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:001", "student:002")).isFalse();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:003", "student:004")).isFalse();
+
+            second.unlock();
+            holder.submit(() -> first.unlock()).get(5, TimeUnit.SECONDS);
+            assertThat(first.isLocked()).isFalse();
+            assertThat(second.isLocked()).isFalse();
+        } finally {
+            holder.shutdownNow();
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testEveryLockOfThreadInGroupIsRenewed() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock first = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            RLock second = r.getMultiLock("class:1000", Arrays.asList("student:003", "student:004"));
+            first.lock();
+            second.lock();
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:001", "student:002")).isFalse();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:003", "student:004")).isFalse();
+
+            // the unlock of one lock takes its own hold out of the renewal, not the hold taken last
+            first.unlock();
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:001", "student:002")).isTrue();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:003", "student:004")).isFalse();
+
+            second.unlock();
+            assertThat(second.isLocked()).isFalse();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testEveryHoldIsRenewedWithSmallBatchSize() throws Exception {
+        Config config = createConfig();
+        config.setLockWatchdogTimeout(SHORT_WATCHDOG_TIMEOUT);
+        // five holds of one group, two per renewal script
+        config.setLockWatchdogBatchSize(2);
+        RedissonClient r = Redisson.create(config);
+        try {
+            RLock[] locks = new RLock[5];
+            for (int i = 0; i < locks.length; i++) {
+                locks[i] = r.getMultiLock("class:1000", Arrays.asList("student:00" + i));
+                locks[i].lock();
+            }
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            for (int i = 0; i < locks.length; i++) {
+                assertThat(isFreeForOtherThread(r, "class:1000", "student:00" + i)).isFalse();
+            }
+
+            for (RLock lock : locks) {
+                lock.unlock();
+            }
+            assertThat(r.getKeys().countExists("class:1000")).isZero();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testRenewalStopsForLockThatIsGone() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        try {
+            RLock gone = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            RLock kept = r.getMultiLock("class:1000", Arrays.asList("student:003", "student:004"));
+            gone.lock();
+            kept.lock();
+
+            // released by another client: this one still has the lock in its renewal
+            redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002")).forceUnlock();
+
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(gone.isLocked()).isFalse();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:003", "student:004")).isFalse();
+            // the renewal has put nothing back for the lock that is gone: what is left are
+            // the holder, the expire time and the count of the two members of the other lock
+            assertThat(redisson.getMap("class:1000", StringCodec.INSTANCE).size()).isEqualTo(6);
+
+            kept.unlock();
+            assertThat(redisson.getKeys().countExists("class:1000")).isZero();
+        } finally {
+            r.shutdown();
+        }
+    }
+
+    @Test
+    public void testForceUnlockLeavesOtherLocksOfGroupRenewed() throws Exception {
+        RedissonClient r = createInstanceWithShortWatchdog();
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            RLock lock = r.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+            RLock forced = r.getMultiLock("class:1000", Arrays.asList("student:003", "student:004"));
+            lock.lock();
+            holder.submit(() -> forced.lock()).get(5, TimeUnit.SECONDS);
+
+            forced.forceUnlock();
+            Thread.sleep(SHORT_WATCHDOG_TIMEOUT * 2);
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:003", "student:004")).isTrue();
+            assertThat(isFreeForOtherThread(r, "class:1000", "student:001", "student:002")).isFalse();
+
+            lock.unlock();
+            assertThat(lock.isLocked()).isFalse();
+        } finally {
+            holder.shutdownNow();
+            r.shutdown();
+        }
+    }
+
     @Test
     public void testIsHeldAndIsLockedByThread(){
         String group = "class:1000";

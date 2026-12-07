@@ -15,6 +15,7 @@ import org.redisson.connection.ServiceManager;
 import org.redisson.misc.CompletableFutureWrapper;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -30,12 +31,15 @@ public class RenewalTaskTest {
 
     private static final String NAME = "lock";
     private static final String LOCK_NAME = "lock:1";
+    private static final String OTHER_LOCK_NAME = "lock:2";
     private static final long THREAD_ID = 1;
     private static final long OTHER_THREAD_ID = 2;
     private static final long LEASE_TIME = 30_000;
 
     // The reply of the renewal script in flight.
     private CompletableFuture<Object> renewalReply;
+    // The arguments of every renewal script sent.
+    private final List<Object[]> renewalScripts = new ArrayList<>();
     private CommandAsyncExecutor executor;
 
     private final AtomicLong ids = new AtomicLong();
@@ -69,6 +73,7 @@ public class RenewalTaskTest {
             @SuppressWarnings("unchecked")
             public <T> RFuture<T> syncedEval(String key, Codec codec, RedisCommand<T> returnType,
                                              String script, List<Object> keys, Object... params) {
+                renewalScripts.add(params);
                 return (RFuture<T>) new CompletableFutureWrapper<>(renewalReply);
             }
         }.getMockInstance();
@@ -163,27 +168,141 @@ public class RenewalTaskTest {
 
     @Test
     public void fastMultilockResultForEarlierHoldDoesNotCancelHoldRetaken() {
-        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, ids::incrementAndGet);
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
         List<String> fields = Arrays.asList("lock:1:field");
         task.add(NAME, LOCK_NAME, THREAD_ID, fields);
         task.execute();
 
-        unlock(task, THREAD_ID);
+        task.cancelFieldsRenewal(NAME, THREAD_ID, fields);
         task.add(NAME, LOCK_NAME, THREAD_ID, fields);
-        renewalReply.complete(false);
+        renewalReply.complete(Collections.singletonList(0L));
 
         assertThat(task.name2entry.get(NAME).getFirstThreadId()).isEqualTo(THREAD_ID);
     }
 
     @Test
     public void fastMultilockResultCancelsHoldThatIsStillRegistered() {
-        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, ids::incrementAndGet);
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
         task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("lock:1:field"));
         task.execute();
 
-        renewalReply.complete(false);
+        renewalReply.complete(Collections.singletonList(0L));
 
         assertThat(task.name2entry).doesNotContainKey(NAME);
+    }
+
+    @Test
+    public void fastMultilockRenewsEveryHolderOfGroup() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
+        // two threads hold different members of the group, and the first one holds two locks of it
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field1", "field2"));
+        task.add(NAME, OTHER_LOCK_NAME, OTHER_THREAD_ID, Arrays.asList("field3"));
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field4"));
+        task.execute();
+
+        // after the lease time and the current time: the thread, the number of members, the members
+        assertThat(renewalScripts).hasSize(1);
+        assertThat(holds(renewalScripts.get(0))).containsExactly(
+                LOCK_NAME, 2, "field1", "field2",
+                LOCK_NAME, 1, "field4",
+                OTHER_LOCK_NAME, 1, "field3");
+    }
+
+    private List<Object> holds(Object[] scriptParams) {
+        return Arrays.asList(scriptParams).subList(2, scriptParams.length);
+    }
+
+    @Test
+    public void fastMultilockRenewsGroupInScriptsOfChunkSize() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 2, ids::incrementAndGet);
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field1"));
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field2"));
+        task.add(NAME, OTHER_LOCK_NAME, OTHER_THREAD_ID, Arrays.asList("field3"));
+        task.execute();
+
+        // the second script waits for the reply of the first
+        assertThat(renewalScripts).hasSize(1);
+        assertThat(holds(renewalScripts.get(0))).containsExactly(LOCK_NAME, 1, "field1", LOCK_NAME, 1, "field2");
+
+        // Both scripts get this reply. The second hold of the first one is gone, and the
+        // only hold of the second one is renewed.
+        renewalReply.complete(Arrays.asList(1L, 0L));
+
+        assertThat(renewalScripts).hasSize(2);
+        assertThat(holds(renewalScripts.get(1))).containsExactly(OTHER_LOCK_NAME, 1, "field3");
+        FastMultilockEntry entry = (FastMultilockEntry) task.name2entry.get(NAME);
+        assertThat(entry.getRegistrationIdsByFields(THREAD_ID)).containsOnlyKeys(Arrays.asList("field1"));
+        assertThat(entry.getRegistrationIdsByFields(OTHER_THREAD_ID)).containsOnlyKeys(Arrays.asList("field3"));
+    }
+
+    @Test
+    public void fastMultilockRenewsOneHoldPerScriptWithoutChunkSize() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 0, ids::incrementAndGet);
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field1"));
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field2"));
+        task.execute();
+
+        // a script without a hold would be followed by the same script, without an end
+        assertThat(renewalScripts).hasSize(1);
+        assertThat(holds(renewalScripts.get(0))).containsExactly(LOCK_NAME, 1, "field1");
+    }
+
+    @Test
+    public void fastMultilockResultCancelsOnlyHoldThatIsGone() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field1"));
+        task.add(NAME, OTHER_LOCK_NAME, OTHER_THREAD_ID, Arrays.asList("field2"));
+        task.add(NAME, LOCK_NAME, THREAD_ID, Arrays.asList("field3"));
+        task.execute();
+
+        // the first lock of the first thread is gone, the two other holds are renewed
+        renewalReply.complete(Arrays.asList(0L, 1L, 1L));
+
+        FastMultilockEntry entry = (FastMultilockEntry) task.name2entry.get(NAME);
+        assertThat(entry.getRegistrationIdsByFields(THREAD_ID)).containsOnlyKeys(Arrays.asList("field3"));
+        assertThat(entry.getRegistrationIdsByFields(OTHER_THREAD_ID)).containsOnlyKeys(Arrays.asList("field2"));
+    }
+
+    @Test
+    public void fastMultilockUnlockCancelsHoldOfItsMembers() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
+        List<String> fields = Arrays.asList("field1");
+        List<String> otherFields = Arrays.asList("field2");
+        task.add(NAME, LOCK_NAME, THREAD_ID, fields);
+        task.add(NAME, LOCK_NAME, THREAD_ID, fields);
+        task.add(NAME, LOCK_NAME, THREAD_ID, otherFields);
+
+        // The lock taken first is unlocked once. The hold taken last is the one of the other
+        // lock of the thread, which stays.
+        task.cancelFieldsRenewal(NAME, THREAD_ID, fields);
+
+        FastMultilockEntry entry = (FastMultilockEntry) task.name2entry.get(NAME);
+        assertThat(entry.getRegistrationIdsByFields(THREAD_ID).get(fields)).hasSize(1);
+        assertThat(entry.getRegistrationIdsByFields(THREAD_ID).get(otherFields)).hasSize(1);
+
+        // the unlock of a lock that was taken with a lease: it has no hold here, and takes none out
+        task.cancelFieldsRenewal(NAME, THREAD_ID, Arrays.asList("field3"));
+        assertThat(entry.getRegistrationIds(THREAD_ID)).hasSize(2);
+
+        task.cancelFieldsRenewal(NAME, THREAD_ID, fields);
+        task.cancelFieldsRenewal(NAME, THREAD_ID, otherFields);
+        assertThat(task.name2entry).doesNotContainKey(NAME);
+    }
+
+    @Test
+    public void fastMultilockForceUnlockCancelsHoldsOfItsMembersOnly() {
+        FastMultilockTask task = new FastMultilockTask(LEASE_TIME, executor, 10, ids::incrementAndGet);
+        List<String> fields = Arrays.asList("field1");
+        task.add(NAME, LOCK_NAME, THREAD_ID, fields);
+        task.add(NAME, LOCK_NAME, THREAD_ID, fields);
+        task.add(NAME, OTHER_LOCK_NAME, OTHER_THREAD_ID, Arrays.asList("field2"));
+
+        // no thread is named: every hold of these members goes, the other lock of the group stays
+        task.cancelFieldsRenewal(NAME, null, fields);
+
+        FastMultilockEntry entry = (FastMultilockEntry) task.name2entry.get(NAME);
+        assertThat(entry.getRegistrationIds(THREAD_ID)).isEmpty();
+        assertThat(entry.getRegistrationIds(OTHER_THREAD_ID)).hasSize(1);
     }
 
     @Test

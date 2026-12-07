@@ -15,7 +15,12 @@
  */
 package org.redisson.renewal;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  *
@@ -24,14 +29,28 @@ import java.util.Collection;
  */
 public class FastMultilockEntry extends LockEntry {
 
-    private final Collection<String> fields;
+    private final Map<Long, Collection<String>> registration2fields = new ConcurrentHashMap<>();
 
-    public FastMultilockEntry(Collection<String> fields) {
-        this.fields = fields;
+    public void addThreadId(long threadId, String lockName, Collection<String> fields, long registrationId) {
+        registration2fields.put(registrationId, fields);
+        addThreadId(threadId, lockName, registrationId);
     }
 
-    public Collection<String> getFields() {
-        return fields;
+    @Override
+    public void removeRegistrations(long threadId, Collection<Long> registrationIds) {
+        super.removeRegistrations(threadId, registrationIds);
+        registration2fields.keySet().removeAll(registrationIds);
+    }
+
+    public Map<Collection<String>, List<Long>> getRegistrationIdsByFields(long threadId) {
+        Map<Collection<String>, List<Long>> result = new LinkedHashMap<>();
+        for (Long registrationId : getRegistrationIds(threadId)) {
+            Collection<String> fields = registration2fields.get(registrationId);
+            if (fields != null) {
+                result.computeIfAbsent(fields, k -> new ArrayList<>()).add(registrationId);
+            }
+        }
+        return result;
     }
 
 }

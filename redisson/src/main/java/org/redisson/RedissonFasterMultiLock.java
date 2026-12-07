@@ -324,7 +324,7 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
 
     @Override
     protected void cancelExpirationRenewal(Long threadId) {
-        renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId);
+        renewalScheduler.cancelFastMultilockRenewl(getRawName(), threadId, fields);
     }
 
     @Override
