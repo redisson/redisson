@@ -639,24 +639,8 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
     }
 
     @Override
-    public RFuture<Boolean> tryLockAsync() {
-        return getServiceManager().execute(() -> tryAcquireOnceAsync(-1, null, Thread.currentThread().getId(), true));
-    }
-
-
-    @Override
     public RFuture<Boolean> tryLockAsync(long threadId) {
         return getServiceManager().execute(() -> tryAcquireOnceAsync(-1, null, threadId, true));
-    }
-
-    @Override
-    public RFuture<Boolean> tryLockAsync(long waitTime, TimeUnit unit) {
-        return getServiceManager().execute(() -> tryLockAsync(waitTime, -1, unit, Thread.currentThread().getId()));
-    }
-
-    @Override
-    public RFuture<Boolean> tryLockAsync(long waitTime, long leaseTime, TimeUnit unit) {
-        return getServiceManager().execute(() -> tryLockAsync(waitTime, leaseTime, unit, Thread.currentThread().getId()));
     }
 
     @Override
