@@ -47,6 +47,8 @@ public class CacheConfig {
 
     private EvictionMode evictionMode = EvictionMode.LRU;
 
+    private boolean useTTLOnlyRead;
+
     private List<MapEntryListener> listeners = new ArrayList<>();
 
     /**
@@ -114,6 +116,20 @@ public class CacheConfig {
     public CacheConfig setEvictionMode(EvictionMode evictionMode) {
         this.evictionMode = evictionMode;
         return this;
+    }
+
+    public boolean isUseTTLOnlyRead() {
+        return useTTLOnlyRead;
+    }
+
+    /**
+     * Set whether cache reads should avoid updating eviction metadata when max size is configured.
+     * This option applies only when max idle time is disabled.
+     *
+     * @param useTTLOnlyRead true to use TTL-only reads
+     */
+    public void setUseTTLOnlyRead(boolean useTTLOnlyRead) {
+        this.useTTLOnlyRead = useTTLOnlyRead;
     }
 
     public long getMaxIdleTime() {
@@ -225,6 +241,7 @@ public class CacheConfig {
                 ", maxIdleTime=" + maxIdleTime +
                 ", maxSize=" + maxSize +
                 ", evictionMode=" + evictionMode +
+                ", useTTLOnlyRead=" + useTTLOnlyRead +
                 ", listeners=" + listeners +
                 '}';
     }
