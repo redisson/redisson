@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,7 +39,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The async wait of RSemaphore and RPermitExpirableSemaphore is continued by the one that takes the listener
  * out of the entry: the pub/sub message that polls it, or the timeout that removes it. The result future
  * completes also when both come at the same time. One timeout is armed, for the nearest permit expiration
- * or the end of the wait time, whichever is first. Needs no Redis.
+ * or the end of the wait time, whichever is first. A cancelled async acquire of the permit semaphore sends
+ * no acquire script, passes the wake-up on, gives back a permit its script got, and leaves its subscription.
+ * Needs no Redis.
  */
 public class SemaphoreAsyncWaitTest {
 
@@ -100,6 +104,11 @@ public class SemaphoreAsyncWaitTest {
     // (no permit), or ":" and the epoch millis of the nearest permit expiration.
     private Object reply;
     private int scriptsSent;
+    // when set, the reply of the acquisition script is held back until this future completes with it
+    private CompletableFuture<Object> held;
+    private int releasesSent;
+    private int subscribes;
+    private int unsubscribes;
     private List<FakeTimeout> timeouts;
     private RedissonLockEntry entry;
     private CommandAsyncExecutor executor;
@@ -107,17 +116,23 @@ public class SemaphoreAsyncWaitTest {
     @BeforeEach
     public void setUp() {
         scriptsSent = 0;
+        held = null;
+        releasesSent = 0;
+        subscribes = 0;
+        unsubscribes = 0;
         timeouts = new ArrayList<>();
         entry = new RedissonLockEntry(new CompletableFuture<>());
 
         SemaphorePubSub semaphorePubSub = new MockUp<SemaphorePubSub>() {
             @Mock
             public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+                subscribes++;
                 return CompletableFuture.completedFuture(entry);
             }
 
             @Mock
             public void unsubscribe(RedissonLockEntry subscribed, String entryName, String channelName) {
+                unsubscribes++;
             }
 
             @Mock
@@ -186,7 +201,16 @@ public class SemaphoreAsyncWaitTest {
             public <T> RFuture<T> syncedEvalNoRetry(String key, Codec codec, RedisCommand<T> returnType,
                                                     String script, List<Object> keys, Object... params) {
                 scriptsSent++;
-                return (RFuture<T>) new CompletableFutureWrapper<>(CompletableFuture.completedFuture(reply));
+                return (RFuture<T>) new CompletableFutureWrapper<>(
+                        held != null ? held : CompletableFuture.completedFuture(reply));
+            }
+
+            @Mock
+            @SuppressWarnings("unchecked")
+            public <T> RFuture<T> syncedEvalWithRetry(String key, Codec codec, RedisCommand<T> returnType,
+                                                      String script, List<Object> keys, Object... params) {
+                releasesSent++;
+                return (RFuture<T>) new CompletableFutureWrapper<>(CompletableFuture.completedFuture(1));
             }
 
             @Mock
@@ -343,6 +367,150 @@ public class SemaphoreAsyncWaitTest {
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
         assertThat(future).isNotDone();
+    }
+
+    @Test
+    public void testAcquireAsyncCancelledWaiterSendsNoScriptWhenPolled() {
+        // no permit, one waiting call that is then cancelled
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .acquireAsync().toCompletableFuture();
+        assertThat(future.cancel(true)).isTrue();
+        int sent = scriptsSent;
+
+        // a permit is released and its message polls the listener
+        reply = "OK";
+        entry.tryRunListener();
+
+        assertThat(scriptsSent).isEqualTo(sent);
+        assertThat(unsubscribes).isEqualTo(1);
+    }
+
+    @Test
+    public void testAcquireAsyncCancelledWaiterPassesTheWakeUpToTheNextWaiter() {
+        // no permit, two waiting calls on the same entry, the first one is cancelled
+        RedissonPermitExpirableSemaphore semaphore = new RedissonPermitExpirableSemaphore(executor, "permits");
+        CompletableFuture<String> first = semaphore.acquireAsync().toCompletableFuture();
+        CompletableFuture<String> second = semaphore.acquireAsync().toCompletableFuture();
+        assertThat(first.cancel(true)).isTrue();
+        int sent = scriptsSent;
+
+        // a permit is released: the message polls one listener and the script returns a permit id
+        reply = "OK";
+        entry.tryRunListener();
+
+        assertThat(scriptsSent).isEqualTo(sent + 1);
+        assertThat(second).isCompletedWithValue("0a0b");
+    }
+
+    @Test
+    public void testAcquireAsyncCancelledWhileScriptInFlightGivesTheOnePermitBack() {
+        // no permit, one waiting call, and a second listener that stands for the next waiter
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .acquireAsync().toCompletableFuture();
+        AtomicInteger nextWaiterWoken = new AtomicInteger();
+        entry.addListener(nextWaiterWoken::incrementAndGet);
+
+        // a message polls the first listener and the reply of its acquire script is held back
+        held = new CompletableFuture<>();
+        entry.tryRunListener();
+
+        // the call is cancelled meanwhile, then the script returns a permit id
+        assertThat(future.cancel(true)).isTrue();
+        held.complete("OK");
+
+        assertThat(releasesSent).isEqualTo(1);
+        assertThat(nextWaiterWoken).hasValue(0);
+        assertThat(unsubscribes).isEqualTo(1);
+    }
+
+    @Test
+    public void testTryAcquireAsyncCancelledWhileScriptInFlightGivesTheOnePermitBack() {
+        // the reply of the acquire script is held back
+        held = new CompletableFuture<>();
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .tryAcquireAsync(1).toCompletableFuture();
+
+        // the call is cancelled meanwhile, then the script returns a permit id
+        assertThat(future.cancel(true)).isTrue();
+        held.complete("OK");
+
+        assertThat(releasesSent).isEqualTo(1);
+    }
+
+    @Test
+    public void testTryAcquireAsyncSinglePermitCancelledWhileScriptInFlightGivesThePermitBack() {
+        // the reply of the acquire script is held back
+        held = new CompletableFuture<>();
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .tryAcquireAsync().toCompletableFuture();
+
+        // the call is cancelled meanwhile, then the script returns a permit id
+        assertThat(future.cancel(true)).isTrue();
+        held.complete("OK");
+
+        assertThat(releasesSent).isEqualTo(1);
+    }
+
+    @Test
+    public void testAcquireAsyncCancelledWhileFirstScriptInFlightGivesThePermitBack() {
+        // the reply of the first acquire script, before the call subscribes, is held back
+        held = new CompletableFuture<>();
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .acquireAsync().toCompletableFuture();
+
+        // the call is cancelled meanwhile, then the script returns a permit id
+        assertThat(future.cancel(true)).isTrue();
+        held.complete("OK");
+
+        assertThat(releasesSent).isEqualTo(1);
+        assertThat(subscribes).isZero();
+        assertThat(unsubscribes).isZero();
+    }
+
+    @Test
+    public void testTryAcquireAsyncWithWaitTimeCancelledWaiterSendsNoScriptWhenPolled() {
+        // no permit, one waiting call with a wait time that is then cancelled
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .tryAcquireAsync(10_000, TimeUnit.MILLISECONDS).toCompletableFuture();
+        assertThat(future.cancel(true)).isTrue();
+        int sent = scriptsSent;
+
+        // a permit is released and its message polls the listener
+        reply = "OK";
+        entry.tryRunListener();
+
+        assertThat(scriptsSent).isEqualTo(sent);
+        assertThat(unsubscribes).isEqualTo(1);
+    }
+
+    @Test
+    public void testAcquireAsyncFailedByTheCallerSendsNoScriptWhenPolled() {
+        // no permit, one waiting call whose future the caller fails, as orTimeout does
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .acquireAsync().toCompletableFuture();
+        assertThat(future.completeExceptionally(new TimeoutException())).isTrue();
+        int sent = scriptsSent;
+
+        // a permit is released and its message polls the listener
+        reply = "OK";
+        entry.tryRunListener();
+
+        assertThat(scriptsSent).isEqualTo(sent);
+        assertThat(unsubscribes).isEqualTo(1);
+    }
+
+    @Test
+    public void testTryAcquireAsyncFailedByTheCallerWhileScriptInFlightGivesTheOnePermitBack() {
+        // the reply of the acquire script is held back
+        held = new CompletableFuture<>();
+        CompletableFuture<?> future = new RedissonPermitExpirableSemaphore(executor, "permits")
+                .tryAcquireAsync(1).toCompletableFuture();
+
+        // the caller fails the future meanwhile, then the script returns a permit id
+        assertThat(future.completeExceptionally(new TimeoutException())).isTrue();
+        held.complete("OK");
+
+        assertThat(releasesSent).isEqualTo(1);
     }
 
     @ParameterizedTest
