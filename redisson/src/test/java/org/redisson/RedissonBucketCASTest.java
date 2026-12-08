@@ -3,7 +3,10 @@ package org.redisson;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RBucket;
 import org.redisson.api.RFuture;
+import org.redisson.api.RedissonClient;
 import org.redisson.api.bucket.CompareAndSetArgs;
+import org.redisson.config.Config;
+import org.redisson.config.PrefixNameMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -307,5 +310,38 @@ public class RedissonBucketCASTest extends RedisDockerTest {
 
         Thread.sleep(600);
         assertThat(bucket.get()).isNull();
+    }
+
+    @Test
+    public void testCompareAndSetArgsWithNameMapper() {
+        Config config = createConfig();
+        PrefixNameMapper mapper = new PrefixNameMapper();
+        mapper.setPrefix("mapped:");
+        config.useSingleServer().setNameMapper(mapper);
+        RedissonClient client = Redisson.create(config);
+        try {
+            RBucket<String> bucket = client.getBucket("testCompareAndSetArgsWithNameMapper");
+            RBucket<String> mapped = redisson.getBucket("mapped:testCompareAndSetArgsWithNameMapper");
+            RBucket<String> unmapped = redisson.getBucket("testCompareAndSetArgsWithNameMapper");
+
+            bucket.set("value1");
+            assertThat(bucket.compareAndSet(CompareAndSetArgs.expected("value1").set("value2"))).isTrue();
+            assertThat(bucket.compareAndSet(CompareAndSetArgs.unexpected("other").set("value3"))).isTrue();
+            assertThat(mapped.get()).isEqualTo("value3");
+
+            String digest = bucket.getDigest();
+            assertThat(bucket.compareAndSet(CompareAndSetArgs.<String>expectedDigest(digest).set("value4"))).isTrue();
+            assertThat(mapped.get()).isEqualTo("value4");
+
+            assertThat(bucket.compareAndSet(CompareAndSetArgs.expected("value4")
+                    .set("value5")
+                    .timeToLive(Duration.ofSeconds(10)))).isTrue();
+            assertThat(mapped.get()).isEqualTo("value5");
+            assertThat(mapped.remainTimeToLive()).isPositive();
+
+            assertThat(unmapped.isExists()).isFalse();
+        } finally {
+            client.shutdown();
+        }
     }
 }

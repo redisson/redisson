@@ -904,6 +904,33 @@ public class RedissonBucketTest extends RedisDockerTest {
     }
 
     @Test
+    public void testCompareAndDeleteWithNameMapper() {
+        Config config = createConfig();
+        PrefixNameMapper mapper = new PrefixNameMapper();
+        mapper.setPrefix("mapped:");
+        config.useSingleServer().setNameMapper(mapper);
+        RedissonClient client = Redisson.create(config);
+        try {
+            RBucket<String> bucket = client.getBucket("testCompareAndDeleteWithNameMapper");
+            RBucket<String> mapped = redisson.getBucket("mapped:testCompareAndDeleteWithNameMapper");
+
+            bucket.set("value1");
+            assertThat(bucket.compareAndDelete(CompareAndDeleteArgs.expected("value1"))).isTrue();
+            assertThat(mapped.isExists()).isFalse();
+
+            bucket.set("value2");
+            assertThat(bucket.compareAndDelete(CompareAndDeleteArgs.unexpected("other"))).isTrue();
+            assertThat(mapped.isExists()).isFalse();
+
+            bucket.set("value3");
+            assertThat(bucket.compareAndDelete(CompareAndDeleteArgs.expectedDigest(bucket.getDigest()))).isTrue();
+            assertThat(mapped.isExists()).isFalse();
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    @Test
     public void testCompareAndDeleteAsync() throws Exception {
         RBucket<String> bucket = redisson.getBucket("testCompareAndDeleteAsync");
 

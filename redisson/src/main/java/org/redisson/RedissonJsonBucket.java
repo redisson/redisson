@@ -1035,7 +1035,7 @@ public class RedissonJsonBucket<V> extends RedissonExpirable implements RJsonBuc
             params.add("");
         }
 
-        return commandExecutor.evalWriteAsync(getName(), codec, RedisCommands.EVAL_BOOLEAN,
+        return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                   "local cv = redis.call('get', KEYS[1]) " +
                         "if (ARGV[1] == 'E' and cv == ARGV[2]) " +
                             "or (ARGV[1] == 'EN' and cv == false) " +
@@ -1050,7 +1050,7 @@ public class RedissonJsonBucket<V> extends RedissonExpirable implements RJsonBuc
                             "return 1 " +
                         "end " +
                         "return 0 ",
-                Collections.singletonList(getName()),
+                Collections.singletonList(getRawName()),
                 params.toArray());
     }
 
@@ -1087,9 +1087,9 @@ public class RedissonJsonBucket<V> extends RedissonExpirable implements RJsonBuc
                         "return 1 " +
                         "end " +
                         "return 0 ";
-        return commandExecutor.evalWriteAsync(getName(), codec, RedisCommands.EVAL_BOOLEAN,
+        return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                 script,
-                Collections.singletonList(getName()), encode(expected));
+                Collections.singletonList(getRawName()), encode(expected));
     }
 
     private RFuture<Boolean> compareAndDeleteUnexpectedAsync(V unexpected) {
@@ -1100,9 +1100,9 @@ public class RedissonJsonBucket<V> extends RedissonExpirable implements RJsonBuc
                         "return 1 " +
                         "end " +
                         "return 0 ";
-        return commandExecutor.evalWriteAsync(getName(), codec, RedisCommands.EVAL_BOOLEAN,
+        return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                 script,
-                Collections.singletonList(getName()), encode(unexpected));
+                Collections.singletonList(getRawName()), encode(unexpected));
     }
 
     private static long toTimeToLiveMillis(Duration timeToLive) {
