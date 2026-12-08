@@ -61,7 +61,7 @@ public class RedissonScriptTest extends RedisDockerTest {
         RedissonClient r = Redisson.create(cfg);
         String script = "redis.call('set','test','value','ex',60);redis.call('ttl','test');return redis.call('ttl','test');";
         RScript rScript = r.getScript();
-        int eval = rScript.eval(Mode.READ_WRITE, script, RScript.ReturnType.LONG);
+        long eval = rScript.eval(Mode.READ_WRITE, script, RScript.ReturnType.LONG);
         assert eval == 60000;
     }
 
