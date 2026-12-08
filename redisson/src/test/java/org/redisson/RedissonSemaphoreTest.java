@@ -1,12 +1,16 @@
 package org.redisson;
 
+import mockit.Mock;
+import mockit.MockUp;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.redisson.api.RFuture;
 import org.redisson.api.RSemaphore;
+import org.redisson.pubsub.SemaphorePubSub;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -476,4 +480,23 @@ public class RedissonSemaphoreTest extends BaseConcurrentTest {
         s.release(3);
     }
 
+    @Test
+    public void testTryAcquireAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(1);
+        s.acquire();
+
+        CompletableFuture<RedissonLockEntry> subscription = new CompletableFuture<>();
+        new MockUp<SemaphorePubSub>() {
+            @Mock
+            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+                return subscription;
+            }
+        };
+        RFuture<Boolean> waiter = s.tryAcquireAsync(1, 300, TimeUnit.MILLISECONDS);
+
+        assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+        Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(subscription).isCancelled());
+        s.release();
+    }
 }

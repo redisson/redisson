@@ -1,14 +1,19 @@
 package org.redisson;
 
+import mockit.Mock;
+import mockit.MockUp;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RFencedLock;
 import org.redisson.api.RFuture;
+import org.redisson.pubsub.LockPubSub;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 public class RedissonFencedLockTest extends RedisDockerTest {
 
@@ -85,6 +90,30 @@ public class RedissonFencedLockTest extends RedisDockerTest {
             assertThat(lock.remainTimeToLive()).isGreaterThan(20000);
             lock.unlock();
             assertThat(lock.isLocked()).isFalse();
+        } finally {
+            holder.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testTryLockAndGetTokenAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RFencedLock lock = redisson.getFencedLock("lock");
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        try {
+            holder.submit(() -> lock.lock()).get();
+
+            CompletableFuture<RedissonLockEntry> subscription = new CompletableFuture<>();
+            new MockUp<LockPubSub>() {
+                @Mock
+                public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+                    return subscription;
+                }
+            };
+            RFuture<Long> waiter = lock.tryLockAndGetTokenAsync(300, -1, TimeUnit.MILLISECONDS);
+
+            assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isNull();
+            await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(subscription).isCancelled());
+            holder.submit(() -> lock.unlock()).get();
         } finally {
             holder.shutdownNow();
         }

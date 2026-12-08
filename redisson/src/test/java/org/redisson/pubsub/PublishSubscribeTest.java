@@ -16,12 +16,14 @@ import org.redisson.client.RedisPubSubListener;
 import org.redisson.client.RedisTimeoutException;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.LongCodec;
+import org.redisson.client.protocol.pubsub.PubSubType;
 import org.redisson.config.MasterSlaveServersConfig;
 import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.ServiceManager;
 import org.redisson.misc.AsyncSemaphore;
 
 import java.lang.reflect.Proxy;
+import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -85,6 +87,42 @@ public class PublishSubscribeTest {
         thread3.join();
         assertTrue(secondPromise.isDone());
         assertFalse(secondPromise.isCompletedExceptionally());
+    }
+
+    @Test
+    public void testSubscriptionReleasedIfCallerStopsWaitingBeforeHandover(@Mocked PubSubConnectionEntry connectionEntry) {
+        ChannelName channelName = new ChannelName("redisson_lock__channel__test");
+        AtomicReference<CompletableFuture<PubSubConnectionEntry>> sRef = new AtomicReference<>();
+        AtomicReference<RedisPubSubListener<?>> listenerRef = new AtomicReference<>();
+        new MockUp<PublishSubscribeService>() {
+
+            @Mock
+            AsyncSemaphore getSemaphore(ChannelName channelName) {
+                return new AsyncSemaphore(1);
+            }
+
+            @Mock
+            CompletableFuture<PubSubConnectionEntry> subscribeNoTimeout(
+                    Codec codec, String channelName,
+                    AsyncSemaphore semaphore, RedisPubSubListener<?>... listeners) {
+                listenerRef.set(listeners[0]);
+                sRef.set(new CompletableFuture<>());
+                return sRef.get();
+            }
+        };
+
+        CompletableFuture<RedissonLockEntry> newPromise = lockPubSub.subscribe("test", channelName.toString());
+        // the subscription is made, and the caller stops waiting before it is handed over
+        sRef.get().whenComplete((r, e) -> newPromise.cancel(false));
+        sRef.get().complete(connectionEntry);
+
+        assertTrue(newPromise.isCancelled());
+        new Verifications() {{
+            connectionEntry.removeListener(channelName, listenerRef.get());
+            times = 1;
+            publishSubscribeService.removeListenerAsync(PubSubType.UNSUBSCRIBE, Collections.singletonList(channelName));
+            times = 1;
+        }};
     }
 
     @Test

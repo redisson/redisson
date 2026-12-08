@@ -197,7 +197,17 @@ public class PubSubConnectionEntry {
                 return;
             }
 
-            pm.complete(r);
+            if (!pm.complete(r)) {
+                // The caller stopped waiting while SUBSCRIBE was on its way, so nobody holds this subscription.
+                // Its listeners are removed here, while the channel lock is still held.
+                // Then the channels left without a listener are unsubscribed
+                for (ChannelName channelName : channelNames) {
+                    for (RedisPubSubListener<?> listener : listeners) {
+                        removeListener(channelName, listener);
+                    }
+                }
+                subscribeService.removeListenerAsync(SUBSCRIBE2UNSUBSCRIBE.get(type), channelNames);
+            }
         });
 
         CompletableFuture<Void> subscribeFuture = addListeners(channelNames, pp, type, lock, listeners);

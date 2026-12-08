@@ -1,6 +1,8 @@
 package org.redisson;
 
 import io.netty.buffer.ByteBuf;
+import mockit.Mock;
+import mockit.MockUp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,6 +16,7 @@ import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.config.Config;
 import org.redisson.misc.Hash;
+import org.redisson.pubsub.LockPubSub;
 import org.testcontainers.containers.GenericContainer;
 
 import java.time.Duration;
@@ -1106,6 +1109,24 @@ public class RedissonFasterMultiLockTest extends BaseConcurrentTest {
         lock.unlockAsync(1003L).get();
     }
 
+    @Test
+    public void testTryLockAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RLock lock = redisson.getMultiLock("class:1000", Arrays.asList("student:001", "student:002"));
+        assertThat(lock.tryLockAsync(0, -1, TimeUnit.MILLISECONDS, 1001L).get()).isTrue();
+
+        CompletableFuture<RedissonLockEntry> subscription = new CompletableFuture<>();
+        new MockUp<LockPubSub>() {
+            @Mock
+            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+                return subscription;
+            }
+        };
+        RFuture<Boolean> waiter = lock.tryLockAsync(300, -1, TimeUnit.MILLISECONDS, 1002L);
+
+        assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+        await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(subscription).isCancelled());
+        lock.unlockAsync(1001L).get();
+    }
 
 
 

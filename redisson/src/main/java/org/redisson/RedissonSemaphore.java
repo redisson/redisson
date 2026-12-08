@@ -407,9 +407,13 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             }
 
             long current = System.currentTimeMillis();
+            AtomicReference<Timeout> futureRef = new AtomicReference<>();
             CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe();
-            semaphorePubSub.timeout(subscribeFuture, time.get());
             subscribeFuture.whenComplete((r, ex) -> {
+                if (futureRef.get() != null) {
+                    futureRef.get().cancel();
+                }
+
                 if (ex != null) {
                     result.completeExceptionally(ex);
                     return;
@@ -426,6 +430,18 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
 
                 tryAcquireAsync(time, permits, r, result);
             });
+            if (!subscribeFuture.isDone()) {
+                Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
+                    if (!subscribeFuture.isDone()) {
+                        LOGGER.debug("unable to subscribe for permits acquisition, permits: {}, name: {}", permits, getName());
+                        // The wait time is over before the subscription is made: the answer is false.
+                        // The subscription is stopped after the answer, so its cancel can't become the answer
+                        result.complete(false);
+                        subscribeFuture.cancel(false);
+                    }
+                }, time.get(), TimeUnit.MILLISECONDS);
+                futureRef.set(scheduledFuture);
+            }
         });
         return new CompletableFutureWrapper<>(result);
     }

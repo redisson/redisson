@@ -1,5 +1,7 @@
 package org.redisson;
 
+import mockit.Mock;
+import mockit.MockUp;
 import org.joor.Reflect;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,7 @@ import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.config.Config;
+import org.redisson.pubsub.LockPubSub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -1472,4 +1475,22 @@ public class RedissonFairLockTest extends BaseConcurrentTest {
         lock.delete();
     }
 
+    @Test
+    public void testTryLockAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RLock lock = redisson.getFairLock("testTryLockAsyncWaitTimeEndsDuringSubscribe");
+        assertThat(lock.tryLockAsync(0, -1, TimeUnit.MILLISECONDS, 1001L).get()).isTrue();
+
+        CompletableFuture<RedissonLockEntry> subscription = new CompletableFuture<>();
+        new MockUp<LockPubSub>() {
+            @Mock
+            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+                return subscription;
+            }
+        };
+        RFuture<Boolean> waiter = lock.tryLockAsync(300, -1, TimeUnit.MILLISECONDS, 1002L);
+
+        assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+        await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(subscription).isCancelled());
+        lock.unlockAsync(1001L).get();
+    }
 }

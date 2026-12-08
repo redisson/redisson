@@ -675,7 +675,6 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
             long current = System.currentTimeMillis();
             AtomicReference<Timeout> futureRef = new AtomicReference<>();
             CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe();
-            pubSub.timeout(subscribeFuture, time.get());
             subscribeFuture.whenComplete((r, ex) -> {
                 if (ex != null) {
                     result.completeExceptionally(ex);
@@ -694,7 +693,10 @@ public class RedissonFasterMultiLock extends RedissonBaseLock {
             if (!subscribeFuture.isDone()) {
                 Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
                     if (!subscribeFuture.isDone()) {
-                        subscribeFuture.cancel(false);
+                        LOGGER.debug("unable to subscribe for lock acquisition, name: {}", getName());
+                        // The wait time is over before the subscription is made: the answer is false.
+                        // The subscription is stopped after the answer, so its cancel can't become the answer
+                        result.whenComplete((res, err) -> subscribeFuture.cancel(false));
                         trySuccessFalse(currentThreadId, result);
                     }
                 }, time.get(), TimeUnit.MILLISECONDS);
