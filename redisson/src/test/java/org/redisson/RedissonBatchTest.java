@@ -702,6 +702,26 @@ public class RedissonBatchTest extends RedisDockerTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"IN_MEMORY, false", "IN_MEMORY, true", "IN_MEMORY_ATOMIC, false", "IN_MEMORY_ATOMIC, true"})
+    public void testSyncAOFDisabledRunsCommandsOnce(ExecutionMode mode, boolean skipResult) {
+        // The container runs without AOF: WAITAOF fails after Redis has run the commands of the batch.
+        BatchOptions options = BatchOptions.defaults()
+                .executionMode(mode)
+                .syncAOF(1, 1, Duration.ofSeconds(1));
+        if (skipResult) {
+            options.skipResult();
+        }
+
+        RBatch batch = redisson.createBatch(options);
+        batch.getAtomicLong("counter").incrementAndGetAsync();
+
+        assertThatThrownBy(batch::execute)
+                .isInstanceOf(RedisWaitException.class)
+                .hasMessageContaining("appendonly is disabled");
+        assertThat(redisson.getAtomicLong("counter").get()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
     @MethodSource("data")
     public void testSyncSlavesAOF(BatchOptions batchOptions) {
         testInCluster(r -> {

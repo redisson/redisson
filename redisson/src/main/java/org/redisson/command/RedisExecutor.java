@@ -639,7 +639,11 @@ public class RedisExecutor<V, R> {
                 }
             }
 
-            if (cause instanceof RedisRetryException
+            boolean aofDisabled = cause instanceof RedisWaitException
+                                    && cause.getMessage() != null
+                                        && cause.getMessage().contains("appendonly is disabled");
+
+            if ((cause instanceof RedisRetryException && !aofDisabled)
                     || cause instanceof RedisReadonlyException
                         || (cause instanceof RedisReconnectedException
                                 && (writeFuture.cancel(false) || isResendAllowed(attempt, attempts)))) {
