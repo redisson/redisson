@@ -109,9 +109,7 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
     
     @Override
     public RFuture<String> acquireAsync() {
-        CompletionStage<String> future = acquireAsync(1)
-                .thenApply(RedissonPermitExpirableSemaphore::getFirstOrNull);
-        return new CompletableFutureWrapper<>(future);
+        return firstOrNull(acquireAsync(1));
     }
     
     @Override
@@ -121,35 +119,38 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
     
     @Override
     public RFuture<String> acquireAsync(long leaseTime, TimeUnit timeUnit) {
-        CompletionStage<String> future = acquireAsync(1, leaseTime, timeUnit)
-                .thenApply(RedissonPermitExpirableSemaphore::getFirstOrNull);
-
-        return new CompletableFutureWrapper<>(future);
+        return firstOrNull(acquireAsync(1, leaseTime, timeUnit));
     }
     
     @Override
     public RFuture<List<String>> acquireAsync(int permits, long leaseTime, TimeUnit timeUnit) {
+        CompletableFuture<List<String>> result = new CompletableFuture<>();
         long timeoutDate = calcTimeout(leaseTime, timeUnit);
-        RFuture<List<String>> tryAcquireFuture = tryAcquireAsync(permits, timeoutDate);
-        CompletionStage<List<String>> f = tryAcquireFuture.thenCompose(ids -> {
+        tryAcquireAsync(permits, timeoutDate).whenComplete((ids, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
             if (!ids.isEmpty() && !hasOnlyNearestTimeout(ids)) {
-                return CompletableFuture.completedFuture(ids);
+                if (!result.complete(ids)) {
+                    releaseAsync(ids);
+                }
+                return;
             }
 
             CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe();
             semaphorePubSub.timeout(subscribeFuture);
-            return subscribeFuture.thenCompose(res -> acquireAsync(permits, res, leaseTime, timeUnit));
+            subscribeFuture.whenComplete((r, e1) -> {
+                if (e1 != null) {
+                    result.completeExceptionally(e1);
+                    return;
+                }
+
+                acquireAsync(permits, r, result, leaseTime, timeUnit);
+            });
         });
-        f.whenComplete((r, e) -> {
-            if (f.toCompletableFuture().isCancelled()) {
-                tryAcquireFuture.whenComplete((ids, ex) -> {
-                    if (!ids.isEmpty() && !hasOnlyNearestTimeout(ids)) {
-                        releaseAsync(ids);
-                    }
-                });
-            }
-        });
-        return new CompletableFutureWrapper<>(f);
+        return new CompletableFutureWrapper<>(result);
     }
     
     private void tryAcquireAsync(AtomicLong time, int permits, RedissonLockEntry entry, CompletableFuture<List<String>> result, long leaseTime, TimeUnit timeUnit) {
@@ -250,14 +251,20 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
         
     }
 
-    private CompletableFuture<List<String>> acquireAsync(int permits, RedissonLockEntry entry, long leaseTime, TimeUnit timeUnit) {
+    private void acquireAsync(int permits, RedissonLockEntry entry, CompletableFuture<List<String>> result, long leaseTime, TimeUnit timeUnit) {
+        if (result.isDone()) {
+            unsubscribe(entry);
+            return;
+        }
+
         long timeoutDate = calcTimeout(leaseTime, timeUnit);
-        CompletableFuture<List<String>> tryAcquireFuture = tryAcquireAsync(permits, timeoutDate).toCompletableFuture();
-        return tryAcquireFuture.whenComplete((p, e) -> {
+        tryAcquireAsync(permits, timeoutDate).whenComplete((ids, e) -> {
             if (e != null) {
                 unsubscribe(entry);
+                result.completeExceptionally(e);
+                return;
             }
-        }).thenCompose(ids -> {
+
             Long nearestTimeout;
             if (ids.isEmpty()) {
                 nearestTimeout = null;
@@ -265,14 +272,23 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                 nearestTimeout = Long.parseLong(ids.get(0).substring(1)) - System.currentTimeMillis();
             } else {
                 unsubscribe(entry);
-                return CompletableFuture.completedFuture(ids);
+                if (!result.complete(ids)) {
+                    releaseAsync(ids);
+                }
+                return;
+            }
+
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
             }
 
             if (entry.getLatch().tryAcquire()) {
-                return acquireAsync(permits, entry, leaseTime, timeUnit);
+                acquireAsync(permits, entry, result, leaseTime, timeUnit);
+                return;
             }
 
-            CompletableFuture<List<String>> res = new CompletableFuture<>();
             AtomicBoolean executed = new AtomicBoolean();
             AtomicReference<Timeout> futureRef = new AtomicReference<>();
             Runnable listener = () -> {
@@ -280,8 +296,12 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                 if (futureRef.get() != null) {
                     futureRef.get().cancel();
                 }
-                CompletableFuture<List<String>> r = acquireAsync(permits, entry, leaseTime, timeUnit);
-                commandExecutor.transfer(r, res);
+
+                acquireAsync(permits, entry, result, leaseTime, timeUnit);
+                // this waiter is done, so the wake-up goes to the next listener
+                if (result.isDone()) {
+                    entry.tryRunListener();
+                }
             };
             entry.addListener(listener);
 
@@ -290,13 +310,11 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             if (nearestTimeout != null && !executed.get()) {
                 Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
                     if (entry.removeListener(listener)) {
-                        CompletableFuture<List<String>> r = acquireAsync(permits, entry, leaseTime, timeUnit);
-                        commandExecutor.transfer(r, res);
+                        acquireAsync(permits, entry, result, leaseTime, timeUnit);
                     }
                 }, nearestTimeout, TimeUnit.MILLISECONDS);
                 futureRef.set(scheduledFuture);
             }
-            return res;
         });
     }
 
@@ -329,27 +347,29 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
 
     @Override
     public RFuture<String> tryAcquireAsync() {
-        CompletionStage<String> future = tryAcquireAsync(1)
-                .thenApply(RedissonPermitExpirableSemaphore::getFirstOrNull);
-        return new CompletableFutureWrapper<>(future);
+        return firstOrNull(tryAcquireAsync(1));
     }
 
     @Override
     public RFuture<List<String>> tryAcquireAsync(int permits) {
-        CompletableFuture<List<String>> future = tryAcquireAsync(permits, nonExpirableTimeout).toCompletableFuture()
-                .thenApply(ids -> {
-                    if (hasOnlyNearestTimeout(ids)) {
-                        return null;
-                    }
-                    return ids;
-                });
-        future.whenComplete((ids, e) -> {
-            if (future.isCancelled() && !ids.isEmpty() && !hasOnlyNearestTimeout(ids)) {
+        CompletableFuture<List<String>> result = new CompletableFuture<>();
+        tryAcquireAsync(permits, nonExpirableTimeout).whenComplete((ids, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
+            if (hasOnlyNearestTimeout(ids)) {
+                result.complete(Collections.emptyList());
+                return;
+            }
+
+            // cancelled while the script was on its way: the permits it got are given back
+            if (!result.complete(ids) && !ids.isEmpty()) {
                 releaseAsync(ids);
             }
         });
-
-        return new CompletableFutureWrapper<>(future);
+        return new CompletableFutureWrapper<>(result);
     }
 
     private RFuture<List<String>> tryAcquireAsync(int permits, long timeoutDate) {
@@ -423,9 +443,7 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
 
     @Override
     public RFuture<String> tryAcquireAsync(long waitTime, TimeUnit unit) {
-        CompletionStage<String> future = tryAcquireAsync(1, waitTime, -1, unit)
-                .thenApply(RedissonPermitExpirableSemaphore::getFirstOrNull);
-        return new CompletableFutureWrapper<>(future);
+        return firstOrNull(tryAcquireAsync(1, waitTime, -1, unit));
     }
     
     @Override
@@ -436,9 +454,7 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
     
     @Override
     public RFuture<String> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit) {
-        CompletionStage<String> future = tryAcquireAsync(1, waitTime, leaseTime, unit)
-                .thenApply(RedissonPermitExpirableSemaphore::getFirstOrNull);
-        return new CompletableFutureWrapper<>(future);
+        return firstOrNull(tryAcquireAsync(1, waitTime, leaseTime, unit));
     }
     
     @Override
@@ -954,6 +970,26 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             return null;
         }
         return ids.get(0);
+    }
+
+    private RFuture<String> firstOrNull(RFuture<List<String>> ids) {
+        CompletableFuture<String> result = new CompletableFuture<>();
+        ids.whenComplete((r, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
+            if (!result.complete(getFirstOrNull(r)) && !r.isEmpty()) {
+                releaseAsync(r);
+            }
+        });
+        result.whenComplete((r, e) -> {
+            if (result.isCancelled()) {
+                ids.cancel(false);
+            }
+        });
+        return new CompletableFutureWrapper<>(result);
     }
     
 }

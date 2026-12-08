@@ -730,4 +730,57 @@ public class RedissonPermitExpirableSemaphoreTest extends BaseConcurrentTest {
             waiter2.cancel(false);
         }
     }
+
+    @Test
+    public void testCancelledAcquireAsyncDoesNotKeepThePermit() throws Exception {
+        // a name of its own: where the cancel doesn't work, the waiters stay and would take permits of later tests
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-cancelled-acquire");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter1 = s.acquireAsync();
+        Thread.sleep(300);
+        RFuture<String> waiter2 = s.acquireAsync();
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release(id);
+
+        try {
+            String id2 = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(id2).isNotNull();
+            s.release(id2);
+            assertThat(s.availablePermits()).isEqualTo(1);
+        } finally {
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testCancelledTryAcquireAsyncOfOnePermitDoesNotKeepThePermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-cancelled-try-acquire");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter = s.tryAcquireAsync(10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        waiter.cancel(false);
+        s.release(id);
+
+        Thread.sleep(500);
+        assertThat(s.availablePermits()).isEqualTo(1);
+        assertThat(s.acquiredPermits()).isZero();
+    }
+
+    @Test
+    public void testTryAcquireAsyncWhileTheOnlyPermitIsLeased() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire(60, TimeUnit.SECONDS);
+
+        assertThat(s.tryAcquireAsync().toCompletableFuture().get(3, TimeUnit.SECONDS)).isNull();
+        assertThat(s.tryAcquireAsync(1).toCompletableFuture().get(3, TimeUnit.SECONDS)).isEmpty();
+        s.release(id);
+    }
 }
