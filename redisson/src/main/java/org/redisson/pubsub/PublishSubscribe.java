@@ -20,10 +20,8 @@ import org.redisson.client.BaseRedisPubSubListener;
 import org.redisson.client.ChannelName;
 import org.redisson.client.RedisPubSubListener;
 import org.redisson.client.codec.LongCodec;
-import org.redisson.client.protocol.pubsub.PubSubType;
 import org.redisson.misc.AsyncSemaphore;
 
-import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -83,67 +81,50 @@ abstract class PublishSubscribe<E extends PubSubEntry<E>> {
             if (entry != null) {
                 entry.acquire(permits);
                 semaphore.release();
-                entry.getPromise().whenComplete((r, e) -> {
-                    if (e != null) {
-                        newPromise.completeExceptionally(e);
-                        return;
-                    }
-                    newPromise.complete(r);
-                });
+                handOver(entry, newPromise, entryName, channelName);
                 return;
             }
 
-            E value = createEntry(newPromise);
+            E value = createEntry(new CompletableFuture<>());
             value.acquire(permits);
 
             E oldValue = entries.putIfAbsent(entryName, value);
             if (oldValue != null) {
                 oldValue.acquire(permits);
                 semaphore.release();
-                oldValue.getPromise().whenComplete((r, e) -> {
-                    if (e != null) {
-                        newPromise.completeExceptionally(e);
-                        return;
-                    }
-                    newPromise.complete(r);
-                });
+                handOver(oldValue, newPromise, entryName, channelName);
                 return;
             }
 
             RedisPubSubListener<Object> listener = createListener(channelName, value);
             CompletableFuture<PubSubConnectionEntry> s = service.subscribeNoTimeout(LongCodec.INSTANCE, channelName, semaphore, listener);
-            newPromise.whenComplete((r, e) -> {
-                if (e != null) {
-                    s.completeExceptionally(e);
-                }
-            });
             s.whenComplete((r, e) -> {
                 if (e != null) {
                     entries.remove(entryName);
                     value.getPromise().completeExceptionally(e);
                     return;
                 }
-                if (!value.getPromise().complete(value)) {
-                    if (value.getPromise().isCompletedExceptionally()) {
-                        entries.remove(entryName);
-
-                        // The caller stopped waiting just before the subscription was handed over, so nobody holds it.
-                        // Its listener is removed here, while the channel lock is still held.
-                        // Then the channel is unsubscribed if it is left without a listener
-                        ChannelName cn = new ChannelName(channelName);
-                        r.removeListener(cn, listener);
-                        PubSubType type = PubSubType.UNSUBSCRIBE;
-                        if (service.isShardingSupported()) {
-                            type = PubSubType.SUNSUBSCRIBE;
-                        }
-                        service.removeListenerAsync(type, Collections.singletonList(cn));
-                    }
-                }
+                value.getPromise().complete(value);
             });
-
+            handOver(value, newPromise, entryName, channelName);
         });
 
         return newPromise;
+    }
+
+    private void handOver(E entry, CompletableFuture<E> newPromise, String entryName, String channelName) {
+        entry.getPromise().whenComplete((r, e) -> {
+            if (e != null) {
+                newPromise.completeExceptionally(e);
+                return;
+            }
+            if (!newPromise.complete(r)) {
+                // The caller stopped waiting before the subscription was made or handed over.
+                // It will never unsubscribe, so the hold it took is given back here.
+                // The last hold that is given back unsubscribes the channel
+                unsubscribe(r, entryName, channelName);
+            }
+        });
     }
 
     protected abstract E createEntry(CompletableFuture<E> newPromise);
