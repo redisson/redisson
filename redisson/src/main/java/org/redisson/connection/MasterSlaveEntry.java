@@ -191,34 +191,35 @@ public class MasterSlaveEntry {
     }
 
     public boolean slaveDown(InetSocketAddress address) {
-        ClientConnectionsEntry connectionEntry = getEntry(address);
-        if (connectionEntry != null && connectionEntry == masterEntry) {
-            log.warn("slaveDown called with master address {}, ignoring to prevent master freeze", address);
-            return false;
-        }
-        ClientConnectionsEntry entry = freeze(connectionEntry, FreezeReason.MANAGER);
-        if (entry == null) {
-            return false;
-        }
-
-        return slaveDown(entry);
+        return slaveDown(getEntry(address));
     }
 
     public boolean slaveDown(RedisURI address) {
-        ClientConnectionsEntry connectionEntry = getEntry(address);
-        if (connectionEntry != null && connectionEntry == masterEntry) {
-            log.warn("slaveDown called with master address {}, ignoring to prevent master freeze", address);
+        return slaveDown(getEntry(address));
+    }
+
+    boolean slaveDown(RedisClient client) {
+        return slaveDown(getEntry(client));
+    }
+
+    private boolean slaveDown(ClientConnectionsEntry connectionEntry) {
+        if (connectionEntry == null) {
             return false;
         }
+        if (connectionEntry == masterEntry) {
+            log.warn("slaveDown called with master address {}, ignoring to prevent master freeze", connectionEntry.getClient().getAddr());
+            return false;
+        }
+
         ClientConnectionsEntry entry = freeze(connectionEntry, FreezeReason.MANAGER);
         if (entry == null) {
             return false;
         }
 
-        return slaveDown(entry);
+        return markSlaveDown(entry);
     }
 
-    private boolean slaveDown(ClientConnectionsEntry entry) {
+    private boolean markSlaveDown(ClientConnectionsEntry entry) {
         // add master as slave if no more slaves available
         if (!config.isSlaveNotUsed()
                 && !masterEntry.getClient().getAddr().equals(entry.getClient().getAddr())
