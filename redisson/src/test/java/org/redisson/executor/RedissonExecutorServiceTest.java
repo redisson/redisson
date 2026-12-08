@@ -79,11 +79,12 @@ public class RedissonExecutorServiceTest extends RedisDockerTest {
         for (int i = 0; i < 20; i++) {
             e.submit(new RunnableTask());
         }
-        assertThat(e.getTaskCount()).isBetween(4, 22);
+        assertThat(e.getTaskCount()).isEqualTo(22);
 
         Thread.sleep(1500);
 
-        assertThat(e.getTaskCount()).isZero();
+        // The node has one worker: the second 1 s task is still running, and the 20 tasks wait behind it.
+        assertThat(e.getTaskCount()).isEqualTo(21);
     }
 
     @Test
@@ -241,6 +242,36 @@ public class RedissonExecutorServiceTest extends RedisDockerTest {
         assertThat(redisson.getKeys().count()).isEqualTo(3);
     }
     
+    @Test
+    public void testNodeExecutorWorkers() {
+        RedissonNodeConfig nodeConfig = new RedissonNodeConfig(createConfig());
+        // MapReduce off: the executor must still get its own worker count, whatever the number of processors
+        nodeConfig.setMapReduceWorkers(-1);
+        nodeConfig.setExecutorServiceWorkers(Collections.singletonMap("nodeWorkers", 2));
+        RedissonNode nodeWorkers = RedissonNode.create(nodeConfig);
+        try {
+            nodeWorkers.start();
+            assertThat(redisson.getExecutorService("nodeWorkers").countActiveWorkers()).isEqualTo(2);
+        } finally {
+            nodeWorkers.shutdown();
+        }
+    }
+
+    @Test
+    public void testSameTaskClassWithDifferentCodecs() throws InterruptedException, ExecutionException, TimeoutException {
+        RExecutorService json = redisson.getExecutorService("differentCodecs", new JsonJackson3Codec());
+        json.registerWorkers(WorkerOptions.defaults());
+        try {
+            // The node runs "test" with the default codec. Each executor decodes CallableTask with its own
+            // codec, whichever of them decoded the class first, here or in an earlier test.
+            RExecutorService e = redisson.getExecutorService("test");
+            assertThat(e.submit(new CallableTask()).get(10, TimeUnit.SECONDS)).isEqualTo(CallableTask.RESULT);
+            assertThat(json.submit(new CallableTask()).get(10, TimeUnit.SECONDS)).isEqualTo(CallableTask.RESULT);
+        } finally {
+            json.deregisterWorkers();
+        }
+    }
+
     @Test
     public void testBatchExecute() {
         RExecutorService e = redisson.getExecutorService("test");
@@ -633,11 +664,13 @@ public class RedissonExecutorServiceTest extends RedisDockerTest {
         RScheduledExecutorService executor = redisson.getExecutorService("test");
         executor.submit(new DelayedTask(2000, "test"));
         Future<?> future = executor.submit(new ScheduledRunnableTask("testparam"), 1, TimeUnit.SECONDS);
-        Thread.sleep(10);
+        Thread.sleep(500);
         assertThat(executor.getTaskCount()).isEqualTo(2);
+        // The 500 ms above leave a margin after the 2 s task ends, when the worker drops the expired task.
         Thread.sleep(2000);
         assertThat(executor.getTaskCount()).isEqualTo(0);
-        assertThat(redisson.getKeys().countExists("testparam")).isEqualTo(1);
+        // The node's one worker is busy with the 2 s task past the 1 s TTL, so the task expires without running.
+        assertThat(redisson.getKeys().countExists("testparam")).isEqualTo(0);
     }
 
     @Test

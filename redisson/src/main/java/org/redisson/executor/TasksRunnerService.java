@@ -60,7 +60,7 @@ public class TasksRunnerService implements RemoteExecutorService {
 
     private static final Logger log = LoggerFactory.getLogger(TasksRunnerService.class);
 
-    private static final Map<HashValue, Codec> CODECS = new LRUCacheMap<>(500, 0, 0);
+    private final Map<HashValue, Codec> classLoaderCodecs = new LRUCacheMap<>(500, 0, 0);
     
     private final Codec codec;
     private final String name;
@@ -311,7 +311,7 @@ public class TasksRunnerService implements RemoteExecutorService {
         ByteBuf stateBuf = Unpooled.wrappedBuffer(params.getState());
         try {
             HashValue hash = new HashValue(Hash.hash128(classBodyBuf));
-            Codec classLoaderCodec = CODECS.get(hash);
+            Codec classLoaderCodec = classLoaderCodecs.get(hash);
             if (classLoaderCodec == null) {
                 HashValue v = hash(codec.getClassLoader(), params.getClassName());
                 if (v.equals(hash)) {
@@ -322,7 +322,7 @@ public class TasksRunnerService implements RemoteExecutorService {
 
                     classLoaderCodec = this.codec.getClass().getConstructor(ClassLoader.class).newInstance(cl);
                 }
-                CODECS.put(hash, classLoaderCodec);
+                classLoaderCodecs.put(hash, classLoaderCodec);
             }
             
             T task;

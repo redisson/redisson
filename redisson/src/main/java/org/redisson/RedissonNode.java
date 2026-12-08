@@ -166,7 +166,7 @@ public final class RedissonNode {
             int workers = entry.getValue();
 
             WorkerOptions options = WorkerOptions.defaults()
-                    .workers(mapReduceWorkers);
+                    .workers(workers);
             if (config.getBeanFactory() != null) {
                 options.tasksInjector(new SpringTasksInjector(config.getBeanFactory()));
             }
