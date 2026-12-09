@@ -123,8 +123,10 @@ public class CacheConfig {
     }
 
     /**
-     * Set whether cache reads should avoid updating eviction metadata when max size is configured.
-     * This option applies only when max idle time is disabled.
+     * Opt in to TTL-only reads when max idle time is disabled. Defaults to false.
+     * Reads do not affect LRU order or LFU counts, so eviction reflects write activity.
+     * Depending on the configured read mode, a replica may serve a stale value after
+     * a put or eviction. Cache loaders still recheck the primary under the lock.
      *
      * @param useTTLOnlyRead true to use TTL-only reads
      */

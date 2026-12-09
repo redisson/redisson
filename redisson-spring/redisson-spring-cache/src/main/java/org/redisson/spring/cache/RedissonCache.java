@@ -184,7 +184,7 @@ public class RedissonCache implements Cache {
 
             RLock lock = map.getLock(key);
             return lock.lockAsync(randomId).thenCompose(rr -> {
-                return getValueAsync(key)
+                return map.getAsync(key)
                         .thenCompose(r -> {
                             if (r != null) {
                                 if (isNullValue(r)) {
@@ -245,21 +245,18 @@ public class RedissonCache implements Cache {
     }
 
     private Object getValue(Object key) {
-        if (useTTLOnlyRead()) {
+        if (mapCache != null && config.getMaxIdleTime() == 0
+                && (config.getMaxSize() == 0 || config.isUseTTLOnlyRead())) {
             return mapCache.getWithTTLOnly(key);
         }
         return map.get(key);
     }
 
     private RFuture<Object> getValueAsync(Object key) {
-        if (useTTLOnlyRead()) {
+        if (mapCache != null && config.getMaxIdleTime() == 0 && config.isUseTTLOnlyRead()) {
             return mapCache.getWithTTLOnlyAsync(key);
         }
         return map.getAsync(key);
-    }
-
-    private boolean useTTLOnlyRead() {
-        return mapCache != null && config.getMaxIdleTime() == 0 && (config.getMaxSize() == 0 || config.isUseTTLOnlyRead());
     }
 
     private ValueWrapper toValueWrapper(Object value) {
@@ -280,7 +277,7 @@ public class RedissonCache implements Cache {
             RLock lock = map.getLock(key);
             lock.lock();
             try {
-                value = getValue(key);
+                value = map.get(key);
                 if (value == null) {
                     value = putValue(key, valueLoader, value);
                 }

@@ -111,7 +111,9 @@ public class CacheConfigSupport {
 
                 new BeanVisitor(properties)
                         .visit((name, value) -> {
-                            name = name.replace("ttl", "TTL");
+                            if ("ttl".equals(name)) {
+                                name = "TTL";
+                            }
 
                             if (!beanUtil.hasProperty(instance, name)) {
                                 throw new IllegalStateException("Field can't be found: " + name);
@@ -204,11 +206,14 @@ public class CacheConfigSupport {
 
             new BeanVisitor(config)
                     .visit((name, value) -> {
-                        if ("listeners".equals(name)) {
+                        if ("listeners".equals(name)
+                                || ("useTTLOnlyRead".equals(name) && Boolean.FALSE.equals(value))) {
                             return;
                         }
 
-                        name = name.replace("TTL", "ttl");
+                        if ("TTL".equals(name)) {
+                            name = "ttl";
+                        }
                         if (value instanceof Enum) {
                             value = value.toString();
                         }

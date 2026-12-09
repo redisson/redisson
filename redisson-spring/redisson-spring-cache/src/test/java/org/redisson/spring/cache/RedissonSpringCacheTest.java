@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RMap;
+import org.redisson.api.RMapCache;
 import org.redisson.api.RedissonClient;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
@@ -40,6 +42,32 @@ import static org.assertj.core.api.Assertions.fail;
 
 @SpringJUnitConfig
 public class RedissonSpringCacheTest extends RedisDockerTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testTtlOnlyReadsDoNotRefreshLruOrder(boolean ttlOnly) throws InterruptedException {
+        RedissonClient redisson = createInstance();
+        try {
+            CacheConfig config = new CacheConfig(60000, 0);
+            config.setMaxSize(2);
+            config.setUseTTLOnlyRead(ttlOnly);
+            RMapCache<Object, Object> map = redisson.getMapCache("ttl-only-lru-" + ttlOnly);
+            map.setMaxSize(config.getMaxSize());
+            RedissonCache cache = new RedissonCache(map, config, true);
+
+            cache.put("first", "first");
+            Thread.sleep(20);
+            cache.put("second", "second");
+            Thread.sleep(20);
+            assertThat(cache.get("first", String.class)).isEqualTo("first");
+            cache.put("third", "third");
+
+            assertThat(cache.get(ttlOnly ? "first" : "second")).isNull();
+            assertThat(cache.get(ttlOnly ? "second" : "first")).isNotNull();
+        } finally {
+            redisson.shutdown();
+        }
+    }
 
     public static class SampleObject implements Serializable {
 
