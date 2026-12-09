@@ -105,7 +105,7 @@ public class RedissonLiveObjectService implements RLiveObjectService {
 
     private void onExpired(CommandAsyncExecutor commandExecutor, CharSequence channel, String prefix) {
         String name = channel.toString().replace(prefix, "");
-        Class<?> entity = resolveEntity(name);
+        Class<?> entity = resolveEntity(classCache, name);
         if (entity == null) {
             return;
         }
@@ -115,16 +115,35 @@ public class RedissonLiveObjectService implements RLiveObjectService {
         deleteExpired(id, entity);
     }
 
-    private Class<?> resolveEntity(String name) {
+    /**
+     * Resolves the entity class for an expired-entity event. The class name arrives from
+     * Redis (the keyspace notification channel or the expired key name), so it is resolved
+     * from the registered-entities cache first, and when loaded from the classpath it is
+     * accepted only as a {@link REntity @REntity} type and without initialization —
+     * anything else on the classpath must not run its static initializers from Redis data.
+     *
+     * @param classCache registered entity classes of the live object service
+     * @param name       channel or key name carrying the entity class name after its prefix
+     * @return the entity class, or {@code null} when no registered entity matches
+     */
+    static Class<?> resolveEntity(ConcurrentMap<Class<?>, Class<?>> classCache, String name) {
         String className = name.substring(name.lastIndexOf(":")+1);
+        Class<?> registered = classCache.keySet()
+                .stream()
+                .filter(c -> c.getName().equals(className))
+                .findAny()
+                .orElse(null);
+        if (registered != null) {
+            return registered;
+        }
         try {
-            return Class.forName(className);
-        } catch (ClassNotFoundException e) {
-            return classCache.keySet()
-                    .stream()
-                    .filter(c -> c.getName().equals(className))
-                    .findAny()
-                    .orElse(null);
+            Class<?> entity = Class.forName(className, false, RedissonLiveObjectService.class.getClassLoader());
+            if (entity.isAnnotationPresent(REntity.class)) {
+                return entity;
+            }
+            return null;
+        } catch (Throwable e) {
+            return null;
         }
     }
 
