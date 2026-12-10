@@ -201,7 +201,7 @@ public class RedisExecutor<V, R> {
                     sendCommand(attemptPromise, connection);
                 } catch (Exception ex) {
                     free();
-                    handleError(connectionFuture, e);
+                    handleError(connectionFuture, ex);
                     return;
                 }
 
