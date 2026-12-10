@@ -19,9 +19,8 @@
     </modules>
 
      <properties>
-       <quarkus.version>4.0.1</quarkus.version>
-       <quarkus.plugin.version>4.0.1</quarkus.plugin.version>
-       <!-- Quarkus 4 runs on Java 21 or later -->
+       <quarkus.version>4.0.2</quarkus.version>
+       <quarkus.plugin.version>4.0.2</quarkus.plugin.version>
        <maven.compiler.source>21</maven.compiler.source>
        <maven.compiler.target>21</maven.compiler.target>
        <maven.compiler.release>21</maven.compiler.release>
