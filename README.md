@@ -15,6 +15,7 @@ Redisson greatly extends the capabilities of Valkey and Redis by providing addit
 * Android compatible
 * [Redis](https://redis.io) compatible - from 3.0 up to the latest version
 * [Valkey](https://valkey.io) compatible - from 7.2.5 up to the latest version
+* [Dragonfly](https://www.dragonflydb.io) compatible - tested with Redisson 4.8.0 and Dragonfly 2.1.0 in single mode. Start Dragonfly with `--default_lua_flags=allow-undeclared-keys`, which `RReadWriteLock` needs. `RClientSideCaching` didn't work in that test.
 * Supported Valkey and Redis deployment types
     * [Proxy](https://redisson.pro/docs/configuration/#proxy-mode)
     * [Multi-Cluster](https://redisson.pro/docs/configuration/#multi-cluster-mode)
