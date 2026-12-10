@@ -4,7 +4,7 @@
     <parent>
         <groupId>org.redisson</groupId>
         <artifactId>redisson-spring</artifactId>
-        <version>4.8.1-SNAPSHOT</version>
+        <version>4.9.0</version>
         <relativePath>../</relativePath>
     </parent>
 
@@ -91,12 +91,11 @@
                         </goals>
                         <configuration>
                             <target>
-                                <unzip src="${project.build.directory}/spring-boot-3/spring-boot-autoconfigure-${spring-boot-3.version}.jar"
-                                       dest="${project.build.outputDirectory}" allowFilesToEscapeDest="true">
+                                <unzip src="${project.build.directory}/spring-boot-3/spring-boot-autoconfigure-${spring-boot-3.version}.jar" dest="${project.build.outputDirectory}" allowFilesToEscapeDest="true">
                                     <patternset>
-                                        <include name="org/springframework/boot/autoconfigure/data/redis/RedisAutoConfiguration.class"/>
-                                        <include name="org/springframework/boot/autoconfigure/data/redis/RedisConnectionDetails*.class"/>
-                                        <include name="org/springframework/boot/autoconfigure/data/redis/RedisProperties*.class"/>
+                                        <include name="org/springframework/boot/autoconfigure/data/redis/RedisAutoConfiguration.class" />
+                                        <include name="org/springframework/boot/autoconfigure/data/redis/RedisConnectionDetails*.class" />
+                                        <include name="org/springframework/boot/autoconfigure/data/redis/RedisProperties*.class" />
                                     </patternset>
                                 </unzip>
                             </target>
