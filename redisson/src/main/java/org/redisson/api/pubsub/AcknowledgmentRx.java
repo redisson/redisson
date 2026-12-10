@@ -16,7 +16,6 @@
 package org.redisson.api.pubsub;
 
 import io.reactivex.rxjava3.core.Single;
-import reactor.core.publisher.Mono;
 
 import java.util.List;
 
@@ -52,6 +51,6 @@ public interface AcknowledgmentRx {
      * @return <code>true</code> if visibility has been updated.
      *         <code>false</code> if message id doesn't belong to the owner or doesn't exist.
      */
-    Mono<Boolean> updateVisibility(VisibilityArgs args);
+    Single<Boolean> updateVisibility(VisibilityArgs args);
 
 }
