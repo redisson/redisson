@@ -30,26 +30,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class RedissonSetCacheNativeTest extends RedisDockerTest {
 
-    // Set member expiration (redis/redis#15938) ships in 8.12, see createRedis812.
-    static RedissonClient redisson;
-    static GenericContainer<?> redis;
-
-    @BeforeAll
-    static void beforeAll() {
-        redis = createRedis812();
-        redis.start();
-
-        redisson = Redisson.create(createConfig(redis));
-    }
-
-    @AfterAll
-    static void afterAll() {
-        redisson.shutdown();
-        redis.stop();
-    }
-
     private static void testWithEvents(String events, Consumer<RedissonClient> callback) {
-        GenericContainer<?> container = createRedis812(NOTIFY_KEYSPACE_EVENTS, events);
+        GenericContainer<?> container = createContainer(NOTIFY_KEYSPACE_EVENTS, events);
         container.start();
         RedissonClient client = Redisson.create(createConfig(container));
         try {
@@ -698,9 +680,9 @@ public class RedissonSetCacheNativeTest extends RedisDockerTest {
         // SPERSIST shares its reply shape with the read-only SPTTL and SPEXPIRETIME, so it is
         // the one per-member command that could be routed like them. A replica refuses it.
         try (Network network = Network.newNetwork();
-             GenericContainer<?> master = createRedis812()
+             GenericContainer<?> master = createContainer()
                                             .withNetwork(network).withNetworkAliases("master");
-             GenericContainer<?> replica = createRedis812("--replicaof", "master", "6379")
+             GenericContainer<?> replica = createContainer("--replicaof", "master", "6379")
                                             .withNetwork(network)) {
             master.start();
             replica.start();

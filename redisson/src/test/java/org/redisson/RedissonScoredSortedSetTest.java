@@ -2204,27 +2204,10 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     }
 
-    // ZMOVE, BZMOVE and ZMOVEMEMBER ship in Redis 8.12, see createRedis812.
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testMoveFirst() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveFirst");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveFirstDest");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveFirst");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveFirstDest");
         set.add(1, "a");
         set.add(2, "b");
         set.add(3, "c");
@@ -2242,8 +2225,8 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveLast() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveLast", StringCodec.INSTANCE);
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveLastDest", StringCodec.INSTANCE);
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveLast", StringCodec.INSTANCE);
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveLastDest", StringCodec.INSTANCE);
         set.add(1, "a");
         set.add(2, "b");
         set.add(2, "c");
@@ -2261,8 +2244,8 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveReplacesScoreInDestination() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveReplacesScore");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveReplacesScoreDest");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveReplacesScore");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveReplacesScoreDest");
         set.add(1, "a");
         set.add(2, "b");
         dest.add(99, "a");
@@ -2279,7 +2262,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveScoreRange() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveScoreRange");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveScoreRange");
         for (int i = 1; i <= 10; i++) {
             set.add(i, "v" + i);
         }
@@ -2306,7 +2289,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
                 Arrays.asList(new ScoredEntry<>(1D, "v1"), new ScoredEntry<>(2D, "v2")),
                 Arrays.asList(new ScoredEntry<>(5D, "v5"), new ScoredEntry<>(6D, "v6")),
                 Arrays.asList(new ScoredEntry<>(7D, "v7"), new ScoredEntry<>(8D, "v8")));
-        assertThat(redisson812.getScoredSortedSet("testMoveScoreRangeBatch2").readAll()).containsExactly("v7", "v8");
+        assertThat(redisson.getScoredSortedSet("testMoveScoreRangeBatch2").readAll()).containsExactly("v7", "v8");
 
         assertThat(set.move(ScoredSortedSetMoveArgs.to("testMoveScoreRangeDest")
                                                    .scoreRange(Double.NEGATIVE_INFINITY, true, Double.POSITIVE_INFINITY, true)))
@@ -2316,8 +2299,8 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveValues() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveValues");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveValuesDest");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveValues");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveValuesDest");
         set.add(1, "a");
         set.add(2, "b");
         set.add(3, "c");
@@ -2334,8 +2317,8 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveValuesIfAbsent() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveValuesIfAbsent");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveValuesIfAbsentDest");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveValuesIfAbsent");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveValuesIfAbsentDest");
         set.add(1, "a");
         set.add(2, "b");
         dest.add(99, "b");
@@ -2349,8 +2332,8 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveValuesIfExists() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveValuesIfExists");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveValuesIfExistsDest");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveValuesIfExists");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveValuesIfExistsDest");
         set.add(1, "a");
         set.add(2, "b");
         dest.add(99, "b");
@@ -2363,13 +2346,13 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
         // nothing can exist in a destination which doesn't, and it isn't created
         assertThat(set.move(ScoredSortedSetMoveArgs.to("testMoveValuesIfExistsMissing").values("a").ifExists()))
                 .isEmpty();
-        assertThat(redisson812.getKeys().countExists("testMoveValuesIfExistsMissing")).isZero();
+        assertThat(redisson.getKeys().countExists("testMoveValuesIfExistsMissing")).isZero();
         assertThat(set.entryRange(0, -1)).containsExactly(new ScoredEntry<>(1D, "a"));
     }
 
     @Test
     public void testMoveValuesNamedAsOptions() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveValuesNamedAsOptions", StringCodec.INSTANCE);
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveValuesNamedAsOptions", StringCodec.INSTANCE);
         set.add(1, "NX");
         set.add(2, "XX");
         set.add(3, "MEMBERS");
@@ -2385,9 +2368,9 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveKeepsTimeToLiveAndDeletesEmptiedSet() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveTTL");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveTTLDest");
-        RScoredSortedSet<String> created = redisson812.getScoredSortedSet("testMoveTTLCreated");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveTTL");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveTTLDest");
+        RScoredSortedSet<String> created = redisson.getScoredSortedSet("testMoveTTLCreated");
         set.add(1, "a");
         set.add(2, "b");
         set.add(3, "c");
@@ -2409,12 +2392,12 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveNothing() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveNothing");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveNothing");
 
         assertThat(set.move(ScoredSortedSetMoveArgs.to("testMoveNothingDest").first())).isEmpty();
         assertThat(set.move(ScoredSortedSetMoveArgs.to("testMoveNothingDest").scoreRange(0, true, 10, true))).isEmpty();
         assertThat(set.move(ScoredSortedSetMoveArgs.to("testMoveNothingDest").values("a"))).isEmpty();
-        assertThat(redisson812.getKeys().countExists("testMoveNothingDest")).isZero();
+        assertThat(redisson.getKeys().countExists("testMoveNothingDest")).isZero();
 
         set.add(1, "a");
         assertThat(set.move(ScoredSortedSetMoveArgs.to(set.getName()).first())).isEmpty();
@@ -2423,14 +2406,14 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
         assertThat(set.move(ScoredSortedSetMoveArgs.to("testMoveNothingDest").values(Collections.emptyList()))).isEmpty();
 
         assertThat(set.entryRange(0, -1)).containsExactly(new ScoredEntry<>(1D, "a"));
-        assertThat(redisson812.getKeys().countExists("testMoveNothingDest")).isZero();
+        assertThat(redisson.getKeys().countExists("testMoveNothingDest")).isZero();
     }
 
     @Test
     public void testMoveWrongType() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveWrongType");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveWrongType");
         set.add(1, "a");
-        redisson812.getBucket("testMoveWrongTypeDest").set("value");
+        redisson.getBucket("testMoveWrongTypeDest").set("value");
 
         assertThatThrownBy(() -> set.move(ScoredSortedSetMoveArgs.to("testMoveWrongTypeDest").first()))
                 .isInstanceOf(RedisException.class)
@@ -2456,7 +2439,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
         assertThatThrownBy(() -> ScoredSortedSetMoveArgs.to("dest").values((Collection<?>) null))
                 .isInstanceOf(NullPointerException.class);
 
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveArgsValidation");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveArgsValidation");
         assertThatThrownBy(() -> set.move(Duration.ofSeconds(-1), ScoredSortedSetMoveArgs.to("dest").first()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -2491,7 +2474,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveIsNotResentAfterResponseTimeout() throws Exception {
-        Config config = createConfig(redis812);
+        Config config = createConfig();
         config.useSingleServer()
               .setTimeout(300)
               .setRetryAttempts(3)
@@ -2505,7 +2488,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
             // Writes wait out the pause, so the reply comes too late. A move resent meanwhile
             // would queue up behind the first one, and move one more entry once the pause ends.
-            redis812.execInContainer("redis-cli", "CLIENT", "PAUSE", "1500", "WRITE");
+            CONTAINER.execInContainer("redis-cli", "CLIENT", "PAUSE", "1500", "WRITE");
             assertThatThrownBy(() -> set.move(ScoredSortedSetMoveArgs.to("testMoveIsNotResentDest").first()))
                     .isInstanceOf(RedisResponseTimeoutException.class);
 
@@ -2519,7 +2502,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveResp3() {
-        Config config = createConfig(redis812);
+        Config config = createConfig();
         config.setProtocol(Protocol.RESP3);
         RedissonClient resp3 = Redisson.create(config);
         try {
@@ -2548,11 +2531,11 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveInBatch() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveInBatch");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveInBatch");
         set.add(1, "a");
         set.add(2, "b");
 
-        RBatch batch = redisson812.createBatch(BatchOptions.defaults()
+        RBatch batch = redisson.createBatch(BatchOptions.defaults()
                                                            .executionMode(BatchOptions.ExecutionMode.REDIS_WRITE_ATOMIC));
         RScoredSortedSetAsync<String> batchSet = batch.getScoredSortedSet(set.getName());
         RFuture<List<ScoredEntry<String>>> moved = batchSet.moveAsync(
@@ -2572,7 +2555,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveBlockingMovesWhatIsThere() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveBlockingMovesWhatIsThere");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveBlockingMovesWhatIsThere");
         set.add(1, "a");
         set.add(2, "b");
 
@@ -2586,7 +2569,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveBlockingTimeout() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveBlockingTimeout");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveBlockingTimeout");
 
         long start = System.currentTimeMillis();
         List<ScoredEntry<String>> moved = set.move(Duration.ofSeconds(1),
@@ -2595,13 +2578,13 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
         assertThat(moved).isEmpty();
         assertThat(elapsed).isGreaterThanOrEqualTo(900);
-        assertThat(redisson812.getKeys().countExists("testMoveBlockingTimeoutDest")).isZero();
+        assertThat(redisson.getKeys().countExists("testMoveBlockingTimeoutDest")).isZero();
     }
 
     @Test
     @Timeout(30)
     public void testMoveBlockingSubSecondTimeout() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveBlockingSubSecondTimeout");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveBlockingSubSecondTimeout");
 
         // rounds up to one second, rather than down to 0, which would wait indefinitely
         assertThat(set.move(Duration.ofMillis(500),
@@ -2611,7 +2594,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
 
     @Test
     public void testMoveBlockingToItself() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveBlockingToItself");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveBlockingToItself");
 
         // nothing can ever move from a sorted set to itself, so the server doesn't wait
         long start = System.currentTimeMillis();
@@ -2622,8 +2605,8 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
     @Test
     @Timeout(30)
     public void testMoveBlockingWaitsForEntries() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveBlockingWaitsForEntries");
-        RScoredSortedSet<String> dest = redisson812.getScoredSortedSet("testMoveBlockingWaitsForEntriesDest");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveBlockingWaitsForEntries");
+        RScoredSortedSet<String> dest = redisson.getScoredSortedSet("testMoveBlockingWaitsForEntriesDest");
 
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
         try {
@@ -2646,7 +2629,7 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
     @Test
     @Timeout(30)
     public void testMoveBlockingOutlastsResponseTimeout() {
-        RScoredSortedSet<String> set = redisson812.getScoredSortedSet("testMoveBlockingOutlastsResponseTimeout");
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("testMoveBlockingOutlastsResponseTimeout");
 
         // The entry arrives after 6 seconds, past the 3 second response timeout. The client allows
         // for the wait by reading the timeout out of the command, which a count of 1 follows here:

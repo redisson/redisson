@@ -382,26 +382,9 @@ public class RedissonScoredSortedSetRxTest extends BaseRxTest {
         Assertions.assertTrue(new Double(112.3).compareTo(res2) == 0);
     }
 
-    // ZMOVE, BZMOVE and ZMOVEMEMBER ship in Redis 8.12, see createRedis812.
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testMove() {
-        RScoredSortedSetRx<String> set = redisson812.rxJava().getScoredSortedSet("testMoveRx");
+        RScoredSortedSetRx<String> set = redisson.getScoredSortedSet("testMoveRx");
         sync(set.add(1, "a"));
         sync(set.add(2, "b"));
         sync(set.add(3, "c"));

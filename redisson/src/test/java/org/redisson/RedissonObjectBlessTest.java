@@ -26,27 +26,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class RedissonObjectBlessTest extends RedisDockerTest {
 
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
-    @BeforeEach
-    public void flush812() {
-        redisson812.getKeys().flushall();
-    }
-
     public static class ReverseOrder implements Comparator<String>, Serializable {
         @Override
         public int compare(String a, String b) {
@@ -231,22 +210,22 @@ public class RedissonObjectBlessTest extends RedisDockerTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("samples")
     public void testBlessCoversEveryKey(String type, Function<RedissonClient, Sample> factory) {
-        Sample sample = factory.apply(redisson812);
+        Sample sample = factory.apply(redisson);
         try {
             RObject object = sample.object();
-            Set<String> keys = keys(redisson812);
+            Set<String> keys = keys(redisson);
             assertThat(keys).as("keys of %s", type).hasSize(sample.keyCount());
 
             assertThat(object.isBlessed()).isFalse();
             assertThat(object.bless()).isTrue();
             assertThat(object.bless()).isFalse();
             assertThat(object.isBlessed()).isTrue();
-            assertThat(blessedKeys(redisson812)).isEqualTo(keys);
+            assertThat(blessedKeys(redisson)).isEqualTo(keys);
 
             assertThat(object.unbless()).isTrue();
             assertThat(object.unbless()).isFalse();
             assertThat(object.isBlessed()).isFalse();
-            assertThat(blessedKeys(redisson812)).isEmpty();
+            assertThat(blessedKeys(redisson)).isEmpty();
         } finally {
             sample.close().run();
         }
@@ -254,12 +233,12 @@ public class RedissonObjectBlessTest extends RedisDockerTest {
 
     @Test
     public void testMissingObject() {
-        RMap<String, String> map = redisson812.getMap("testMissingObject");
+        RMap<String, String> map = redisson.getMap("testMissingObject");
         assertThat(map.bless()).isFalse();
         assertThat(map.isBlessed()).isFalse();
         assertThat(map.unbless()).isFalse();
 
-        RBloomFilter<String> filter = redisson812.getBloomFilter("testMissingObject");
+        RBloomFilter<String> filter = redisson.getBloomFilter("testMissingObject");
         assertThat(filter.bless()).isFalse();
         assertThat(filter.isBlessed()).isFalse();
         assertThat(filter.unbless()).isFalse();
@@ -267,14 +246,14 @@ public class RedissonObjectBlessTest extends RedisDockerTest {
 
     @Test
     public void testIsBlessedNeedsEveryKey() {
-        RBloomFilter<String> filter = redisson812.getBloomFilter("testIsBlessedNeedsEveryKey");
+        RBloomFilter<String> filter = redisson.getBloomFilter("testIsBlessedNeedsEveryKey");
         filter.tryInit(1000, 0.01);
         filter.add("v");
         filter.bless();
 
         // one key unblessed by name leaves the filter half protected
         String config = RedissonObject.suffixName(filter.getName(), "config");
-        assertThat(redisson812.getKeys().unbless(config)).isTrue();
+        assertThat(redisson.getKeys().unbless(config)).isTrue();
         assertThat(filter.isBlessed()).isFalse();
 
         assertThat(filter.bless()).isTrue();
@@ -284,19 +263,19 @@ public class RedissonObjectBlessTest extends RedisDockerTest {
     @Test
     public void testKeyCreatedLaterIsNotProtected() {
         // tryInit writes the configuration only; the bit array appears on the first add
-        RBloomFilter<String> filter = redisson812.getBloomFilter("testKeyCreatedLaterIsNotProtected");
+        RBloomFilter<String> filter = redisson.getBloomFilter("testKeyCreatedLaterIsNotProtected");
         filter.tryInit(1000, 0.01);
         assertThat(filter.bless()).isTrue();
         assertThat(filter.isBlessed()).isTrue();
 
         filter.add("v");
         assertThat(filter.isBlessed()).isFalse();
-        assertThat(blessedKeys(redisson812)).hasSize(1);
+        assertThat(blessedKeys(redisson)).hasSize(1);
 
         assertThat(filter.bless()).isTrue();
-        assertThat(blessedKeys(redisson812)).hasSize(2);
+        assertThat(blessedKeys(redisson)).hasSize(2);
 
-        RSet<String> set = redisson812.getSet("testKeyCreatedLaterIsNotProtected2");
+        RSet<String> set = redisson.getSet("testKeyCreatedLaterIsNotProtected2");
         set.add("a");
         set.bless();
         set.remove("a");
@@ -306,27 +285,27 @@ public class RedissonObjectBlessTest extends RedisDockerTest {
 
     @Test
     public void testMultimapValuesRefuse() {
-        RListMultimap<String, String> list = redisson812.getListMultimap("testMultimapValuesRefuse1");
+        RListMultimap<String, String> list = redisson.getListMultimap("testMultimapValuesRefuse1");
         list.put("a", "1");
         assertThatThrownBy(() -> list.get("a").bless()).isInstanceOf(UnsupportedOperationException.class);
 
-        RSetMultimap<String, String> set = redisson812.getSetMultimap("testMultimapValuesRefuse2");
+        RSetMultimap<String, String> set = redisson.getSetMultimap("testMultimapValuesRefuse2");
         set.put("a", "1");
         assertThatThrownBy(() -> set.get("a").bless()).isInstanceOf(UnsupportedOperationException.class);
 
-        RListMultimapCache<String, String> listCache = redisson812.getListMultimapCache("testMultimapValuesRefuse3");
+        RListMultimapCache<String, String> listCache = redisson.getListMultimapCache("testMultimapValuesRefuse3");
         listCache.put("a", "1");
         assertThatThrownBy(() -> listCache.get("a").isBlessed()).isInstanceOf(UnsupportedOperationException.class);
 
-        RSetMultimapCache<String, String> setCache = redisson812.getSetMultimapCache("testMultimapValuesRefuse4");
+        RSetMultimapCache<String, String> setCache = redisson.getSetMultimapCache("testMultimapValuesRefuse4");
         setCache.put("a", "1");
         assertThatThrownBy(() -> setCache.get("a").unbless()).isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test
     public void testTransactionRefuses() {
-        redisson812.getMap("testTransactionRefuses").put("k", "v");
-        RTransaction transaction = redisson812.createTransaction(TransactionOptions.defaults());
+        redisson.getMap("testTransactionRefuses").put("k", "v");
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
         try {
             RMap<String, String> map = transaction.getMap("testTransactionRefuses");
             assertThatThrownBy(map::bless).isInstanceOf(UnsupportedOperationException.class);
@@ -339,7 +318,7 @@ public class RedissonObjectBlessTest extends RedisDockerTest {
         } finally {
             transaction.rollback();
         }
-        assertThat(redisson812.getMap("testTransactionRefuses").isBlessed()).isFalse();
+        assertThat(redisson.getMap("testTransactionRefuses").isBlessed()).isFalse();
     }
 
 }

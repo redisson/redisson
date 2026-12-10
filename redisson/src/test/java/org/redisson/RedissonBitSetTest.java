@@ -1,26 +1,11 @@
 package org.redisson;
 
-import java.net.InetSocketAddress;
-import java.time.Duration;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import org.awaitility.Awaitility;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.redisson.api.BatchOptions;
-import org.redisson.api.BatchResult;
-import org.redisson.api.RBatch;
-import org.redisson.api.RBitSetAsync;
-import org.redisson.api.RBitSetReactive;
-import org.redisson.api.RBitSetRx;
-import org.redisson.api.RFuture;
-import org.redisson.api.RBucket;
-import org.redisson.api.RedissonClient;
+import org.redisson.api.*;
 import org.redisson.api.bitset.BitFieldArgs;
 import org.redisson.api.bitset.BitFieldOverflow;
 import org.redisson.api.bitset.BitOffset;
@@ -30,25 +15,24 @@ import org.redisson.api.redisnode.RedisNodes;
 import org.redisson.client.RedisException;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommands;
-import org.redisson.client.protocol.decoder.MultiDecoder;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.command.CommandBatchService;
+import org.redisson.config.Config;
+import org.redisson.config.ReadMode;
+import org.redisson.connection.ConnectionListener;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
-import org.redisson.api.RBitSet;
 
+import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.redisson.api.listener.TrackingListener;
-import org.redisson.config.Config;
-import org.redisson.config.Protocol;
-import org.redisson.config.ReadMode;
-import org.redisson.config.SubscriptionMode;
-import org.redisson.connection.ConnectionListener;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -1199,25 +1183,9 @@ public class RedissonBitSetTest extends RedisDockerTest {
         assertThat(bs1.size()).isEqualTo(16);
     }
 
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testGetIndexesByBytes() {
-        RBitSet bs = redisson812.getBitSet("testGetIndexesByBytes");
+        RBitSet bs = redisson.getBitSet("testGetIndexesByBytes");
         bs.set(new long[] {3, 10, 17}, true);
 
         assertThat(bs.getIndexes(BitRangeArgs.bytes(0, -1))).containsExactly(3, 10, 17);
@@ -1228,13 +1196,13 @@ public class RedissonBitSetTest extends RedisDockerTest {
         assertThat(bs.getIndexes(BitRangeArgs.bytes(1, 0))).isEmpty();
         assertThat(bs.getIndexes(BitRangeArgs.bytes(3, 5))).isEmpty();
 
-        RBitSet missing = redisson812.getBitSet("testGetIndexesMissing");
+        RBitSet missing = redisson.getBitSet("testGetIndexesMissing");
         assertThat(missing.getIndexes(BitRangeArgs.bytes(0, -1))).isEmpty();
     }
 
     @Test
     public void testGetIndexesByBits() {
-        RBitSet bs = redisson812.getBitSet("testGetIndexesByBits");
+        RBitSet bs = redisson.getBitSet("testGetIndexesByBits");
         bs.set(new long[] {3, 10, 17}, true);
 
         assertThat(bs.getIndexes(BitRangeArgs.bits(4, 17))).containsExactly(10, 17);
@@ -1249,7 +1217,7 @@ public class RedissonBitSetTest extends RedisDockerTest {
 
     @Test
     public void testGetIndexesZeros() {
-        RBitSet bs = redisson812.getBitSet("testGetIndexesZeros");
+        RBitSet bs = redisson.getBitSet("testGetIndexesZeros");
         bs.set(new long[] {3, 10, 17}, true);
 
         assertThat(bs.getIndexes(BitRangeArgs.bits(0, 7).zeros())).containsExactly(0, 1, 2, 4, 5, 6, 7);
@@ -1261,13 +1229,13 @@ public class RedissonBitSetTest extends RedisDockerTest {
         assertThat(zeros[zeros.length - 1]).isEqualTo(23);
         assertThat(bs.getIndexes(BitRangeArgs.bits(0, 1000).zeros())).hasSize(21);
 
-        RBitSet missing = redisson812.getBitSet("testGetIndexesZerosMissing");
+        RBitSet missing = redisson.getBitSet("testGetIndexesZerosMissing");
         assertThat(missing.getIndexes(BitRangeArgs.bytes(0, -1).zeros())).isEmpty();
     }
 
     @Test
     public void testGetIndexesLimitByBits() {
-        RBitSet bs = redisson812.getBitSet("testGetIndexesLimitByBits");
+        RBitSet bs = redisson.getBitSet("testGetIndexesLimitByBits");
         bs.set(new long[] {0, 1, 2, 9, 30}, true);
 
         assertThat(bs.getIndexes(BitRangeArgs.bits(0, -1).limit(2))).containsExactly(0, 1);
@@ -1292,7 +1260,7 @@ public class RedissonBitSetTest extends RedisDockerTest {
 
     @Test
     public void testGetIndexesLimitByBytes() {
-        RBitSet bs = redisson812.getBitSet("testGetIndexesLimitByBytes");
+        RBitSet bs = redisson.getBitSet("testGetIndexesLimitByBytes");
         bs.set(new long[] {0, 1, 2, 9, 30}, true);
 
         assertThat(bs.getIndexes(BitRangeArgs.bytes(0, -1).limit(1))).containsExactly(0, 1, 2);
@@ -1315,7 +1283,7 @@ public class RedissonBitSetTest extends RedisDockerTest {
 
     @Test
     public void testGetIndexesFeedsSet() {
-        RBitSet bs = redisson812.getBitSet("testGetIndexesFeedsSet");
+        RBitSet bs = redisson.getBitSet("testGetIndexesFeedsSet");
         bs.set(new long[] {5, 64, 100, 1000}, true);
 
         long[] indexes = bs.getIndexes(BitRangeArgs.bytes(0, -1));

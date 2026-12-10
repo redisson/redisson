@@ -533,26 +533,10 @@ public class RedissonKeysTest extends RedisDockerTest {
         assertThat(s).isEqualTo(0);
     }
 
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testBless() {
-        RKeys keys = redisson812.getKeys();
-        redisson812.getBucket("testBless").set("v");
+        RKeys keys = redisson.getKeys();
+        redisson.getBucket("testBless").set("v");
 
         assertThat(keys.isBlessed("testBless")).isFalse();
         assertThat(keys.bless("testBless")).isTrue();
@@ -566,7 +550,7 @@ public class RedissonKeysTest extends RedisDockerTest {
 
     @Test
     public void testBlessMissingKey() {
-        RKeys keys = redisson812.getKeys();
+        RKeys keys = redisson.getKeys();
         assertThatThrownBy(() -> keys.bless("testBlessMissingKey"))
                 .isInstanceOf(RedisException.class).hasMessageContaining("no such key");
         assertThatThrownBy(() -> keys.unbless("testBlessMissingKey"))
@@ -577,8 +561,8 @@ public class RedissonKeysTest extends RedisDockerTest {
 
     @Test
     public void testBlessBelongsToTheKey() {
-        RKeys keys = redisson812.getKeys();
-        RBucket<String> bucket = redisson812.getBucket("testBlessBelongsToTheKey");
+        RKeys keys = redisson.getKeys();
+        RBucket<String> bucket = redisson.getBucket("testBlessBelongsToTheKey");
         bucket.set("v1");
         keys.bless(bucket.getName());
 
@@ -594,11 +578,11 @@ public class RedissonKeysTest extends RedisDockerTest {
 
     @Test
     public void testGetBlessedKeys() {
-        RKeys keys = redisson812.getKeys();
+        RKeys keys = redisson.getKeys();
         keys.flushall();
         Set<String> blessed = new HashSet<>();
         for (int i = 0; i < 50; i++) {
-            redisson812.getBucket("testGetBlessedKeys" + i).set(i);
+            redisson.getBucket("testGetBlessedKeys" + i).set(i);
             if (i % 3 == 0) {
                 keys.bless("testGetBlessedKeys" + i);
                 blessed.add("testGetBlessedKeys" + i);
@@ -619,9 +603,9 @@ public class RedissonKeysTest extends RedisDockerTest {
 
     @Test
     public void testGetBlessedKeysIteratorRemove() {
-        RKeys keys = redisson812.getKeys();
+        RKeys keys = redisson.getKeys();
         keys.flushall();
-        redisson812.getBucket("testGetBlessedKeysIteratorRemove").set("v");
+        redisson.getBucket("testGetBlessedKeysIteratorRemove").set("v");
         keys.bless("testGetBlessedKeysIteratorRemove");
 
         Iterator<String> iterator = keys.getBlessedKeys().iterator();
@@ -633,7 +617,7 @@ public class RedissonKeysTest extends RedisDockerTest {
 
     @Test
     public void testBlessWithNameMapper() {
-        Config config = createConfig(redis812);
+        Config config = createConfig();
         PrefixNameMapper mapper = new PrefixNameMapper();
         mapper.setPrefix("mapped:");
         config.useSingleServer().setNameMapper(mapper);
@@ -644,13 +628,13 @@ public class RedissonKeysTest extends RedisDockerTest {
             RKeys keys = client.getKeys();
 
             assertThat(keys.bless("a")).isTrue();
-            assertThat(redisson812.getKeys().isBlessed("mapped:a")).isTrue();
+            assertThat(redisson.getKeys().isBlessed("mapped:a")).isTrue();
             assertThat(keys.isBlessed("a")).isTrue();
             assertThat(keys.getBlessedKeys()).containsExactly("a");
             assertThat(client.reactive().getKeys().getBlessedKeys().collectList().block())
                     .containsExactly("a");
             assertThat(keys.unbless("a")).isTrue();
-            assertThat(redisson812.getKeys().isBlessed("mapped:a")).isFalse();
+            assertThat(redisson.getKeys().isBlessed("mapped:a")).isFalse();
         } finally {
             client.shutdown();
         }
@@ -658,9 +642,9 @@ public class RedissonKeysTest extends RedisDockerTest {
 
     @Test
     public void testBlessBatch() {
-        redisson812.getBucket("testBlessBatch").set("v");
+        redisson.getBucket("testBlessBatch").set("v");
 
-        RBatch batch = redisson812.createBatch();
+        RBatch batch = redisson.createBatch();
         RFuture<Boolean> bless = batch.getKeys().blessAsync("testBlessBatch");
         RFuture<Boolean> isBlessed = batch.getKeys().isBlessedAsync("testBlessBatch");
         RFuture<Boolean> unbless = batch.getKeys().unblessAsync("testBlessBatch");

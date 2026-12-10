@@ -356,26 +356,9 @@ public class RedissonScoredSortedSetReactiveTest extends BaseReactiveTest {
         Assertions.assertTrue(new Double(112.3).compareTo(res2) == 0);
     }
 
-    // ZMOVE, BZMOVE and ZMOVEMEMBER ship in Redis 8.12, see createRedis812.
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testMove() {
-        RScoredSortedSetReactive<String> set = redisson812.reactive().getScoredSortedSet("testMoveReactive");
+        RScoredSortedSetReactive<String> set = redisson.getScoredSortedSet("testMoveReactive");
         sync(set.add(1, "a"));
         sync(set.add(2, "b"));
         sync(set.add(3, "c"));

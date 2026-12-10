@@ -31,28 +31,11 @@ public class RedissonKeysReactiveTest extends BaseReactiveTest {
         assertThat(time.getMicroseconds()).isBetween(0, 999999);
     }
 
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testBlessReactiveAndRx() {
-        redisson812.getKeys().flushall();
-        redisson812.getBucket("testBlessReactive").set("v");
+        redisson.getBucket("testBlessReactive").set("v").block();
 
-        RKeysReactive reactive = redisson812.reactive().getKeys();
+        RKeysReactive reactive = redisson.getKeys();
         assertThat(reactive.bless("testBlessReactive").block()).isTrue();
         assertThat(reactive.isBlessed("testBlessReactive").block()).isTrue();
 

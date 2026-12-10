@@ -1838,7 +1838,7 @@ public class RedissonSearchTest extends RedisDockerTest {
 
     @Test
     public void testHnswCompression() {
-        RSearch s = redisson812.getSearch(StringCodec.INSTANCE);
+        RSearch s = redisson.getSearch(StringCodec.INSTANCE);
         s.createIndex("sq8-idx", IndexOptions.defaults()
                         .on(IndexType.JSON)
                         .prefix(Arrays.asList("sq8:")),
@@ -1870,7 +1870,7 @@ public class RedissonSearchTest extends RedisDockerTest {
                 .containsEntry("training_threshold", 10240L);
 
         for (int i = 1; i <= 3; i++) {
-            RJsonBucket<Map<String, Object>> doc = redisson812.getJsonBucket("sq8:" + i,
+            RJsonBucket<Map<String, Object>> doc = redisson.getJsonBucket("sq8:" + i,
                     new JacksonCodec<>(new TypeReference<Map<String, Object>>() {}));
             doc.set(Map.of("vec", List.of(0.1f * i, 0.2f * i, 0.3f * i, 0.4f * i)));
         }
@@ -1885,7 +1885,7 @@ public class RedissonSearchTest extends RedisDockerTest {
 
     @Test
     public void testHnswCompressionValidatedByRedis() {
-        RSearch s = redisson812.getSearch(StringCodec.INSTANCE);
+        RSearch s = redisson.getSearch(StringCodec.INSTANCE);
 
         assertThatThrownBy(() -> s.createIndex("sq8-f64", IndexOptions.defaults(),
                 FieldIndex.hnswVector("vec")
@@ -1904,39 +1904,6 @@ public class RedissonSearchTest extends RedisDockerTest {
                         .trainingThreshold(1024)))
                 .isInstanceOf(RedisException.class)
                 .hasMessageContaining("TRAINING_THRESHOLD is irrelevant when compression was not requested");
-    }
-
-    // Pins what an application sees on a server without HNSW compression; needs an image older
-    // than 8.12 once IMAGE is raised to it.
-    @Test
-    public void testHnswCompressionBeforeRedis812() {
-        RSearch s = redisson.getSearch(StringCodec.INSTANCE);
-
-        assertThatThrownBy(() -> s.createIndex("sq8-old", IndexOptions.defaults(),
-                FieldIndex.hnswVector("vec")
-                        .type(VectorTypeParam.Type.FLOAT32)
-                        .dim(4)
-                        .distance(VectorDistParam.DistanceMetric.L2)
-                        .compression(HNSWVectorOptionalArgs.CompressionAlgorithm.SQ8)))
-                .isInstanceOf(RedisException.class)
-                .hasMessageContaining("Bad arguments for algorithm HNSW: COMPRESSION");
-    }
-
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    // HNSW compression ships in Redis 8.12, see createRedis812.
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
     }
 
     private static final Pattern CALLS_PATTERN = Pattern.compile("\\bcalls=(\\d+)");

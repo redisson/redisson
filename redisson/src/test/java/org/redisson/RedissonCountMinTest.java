@@ -535,25 +535,9 @@ public class RedissonCountMinTest extends RedisDockerTest {
         }
     }
 
-    private static GenericContainer<?> redis812;
-    private static RedissonClient redisson812;
-
-    @BeforeAll
-    static void startRedis812() {
-        redis812 = createRedis812();
-        redis812.start();
-        redisson812 = Redisson.create(createConfig(redis812));
-    }
-
-    @AfterAll
-    static void stopRedis812() {
-        redisson812.shutdown();
-        redis812.stop();
-    }
-
     @Test
     public void testInitWithCellSize() {
-        RCountMin<String> byDim = redisson812.getCountMin("testCellSizeDim");
+        RCountMin<String> byDim = redisson.getCountMin("testCellSizeDim");
         byDim.init(CountMinInitArgs.dimensions(1000, 5).cellSize(1));
 
         CountMinInfo info = byDim.getInfo();
@@ -562,7 +546,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
         assertThat(info.getCount()).isEqualTo(0);
         assertThat(info.getCellSize()).isEqualTo(1);
 
-        RCountMin<String> byProb = redisson812.getCountMin("testCellSizeProb");
+        RCountMin<String> byProb = redisson.getCountMin("testCellSizeProb");
         byProb.init(CountMinInitArgs.probability(0.001, 0.01).cellSize(8));
 
         info = byProb.getInfo();
@@ -571,14 +555,14 @@ public class RedissonCountMinTest extends RedisDockerTest {
         assertThat(info.getCellSize()).isEqualTo(8);
 
         // the last call wins
-        RCountMin<String> twice = redisson812.getCountMin("testCellSizeTwice");
+        RCountMin<String> twice = redisson.getCountMin("testCellSizeTwice");
         twice.init(CountMinInitArgs.dimensions(1000, 5).cellSize(1).cellSize(2));
         assertThat(twice.getInfo().getCellSize()).isEqualTo(2);
     }
 
     @Test
     public void testDefaultCellSize() {
-        RCountMin<String> cms = redisson812.getCountMin("testCellSizeDefault");
+        RCountMin<String> cms = redisson.getCountMin("testCellSizeDefault");
         cms.init(CountMinInitArgs.dimensions(1000, 5));
 
         assertThat(cms.getInfo().getCellSize()).isEqualTo(4);
@@ -593,7 +577,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
         maximums.put(8, Long.MAX_VALUE);
 
         for (Map.Entry<Integer, Long> entry : maximums.entrySet()) {
-            RCountMin<String> cms = redisson812.getCountMin("testCellSizeMax" + entry.getKey());
+            RCountMin<String> cms = redisson.getCountMin("testCellSizeMax" + entry.getKey());
             cms.init(CountMinInitArgs.dimensions(1000, 5).cellSize(entry.getKey()));
             long max = entry.getValue();
 
@@ -609,7 +593,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testNegativeIncrement() {
-        RCountMin<String> cms = redisson812.getCountMin("testNegIncr");
+        RCountMin<String> cms = redisson.getCountMin("testNegIncr");
         cms.init(CountMinInitArgs.dimensions(2000, 5));
 
         assertThat(cms.add("foo", 10)).isEqualTo(10);
@@ -623,7 +607,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testUnderflowIsRejected() {
-        RCountMin<String> cms = redisson812.getCountMin("testUnderflow");
+        RCountMin<String> cms = redisson.getCountMin("testUnderflow");
         cms.init(CountMinInitArgs.dimensions(2000, 5));
         cms.add("foo", 2);
 
@@ -645,7 +629,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testBulkAddWithNegativeIncrements() {
-        RCountMin<String> cms = redisson812.getCountMin("testBulkNegIncr");
+        RCountMin<String> cms = redisson.getCountMin("testBulkNegIncr");
         cms.init(CountMinInitArgs.dimensions(2000, 5));
 
         Map<String, Long> increments = new LinkedHashMap<>();
@@ -664,7 +648,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testBulkAddAppliesOthersWhenOneFails() {
-        RCountMin<String> cms = redisson812.getCountMin("testBulkPartial");
+        RCountMin<String> cms = redisson.getCountMin("testBulkPartial");
         cms.init(CountMinInitArgs.dimensions(2000, 5));
         cms.add("foo", 1);
 
@@ -685,9 +669,9 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testMergeRequiresSameCellSize() {
-        RCountMin<String> source = redisson812.getCountMin("testMergeCellSrc");
-        RCountMin<String> dest = redisson812.getCountMin("testMergeCellDest");
-        RCountMin<String> narrow = redisson812.getCountMin("testMergeCellNarrow");
+        RCountMin<String> source = redisson.getCountMin("testMergeCellSrc");
+        RCountMin<String> dest = redisson.getCountMin("testMergeCellDest");
+        RCountMin<String> narrow = redisson.getCountMin("testMergeCellNarrow");
 
         source.init(CountMinInitArgs.dimensions(1000, 5).cellSize(2));
         dest.init(CountMinInitArgs.dimensions(1000, 5).cellSize(2));
@@ -704,7 +688,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testInfoCellSizeResp3() {
-        Config config = createConfig(redis812);
+        Config config = createConfig();
         config.setProtocol(Protocol.RESP3);
         RedissonClient resp3 = Redisson.create(config);
         try {
@@ -724,7 +708,7 @@ public class RedissonCountMinTest extends RedisDockerTest {
 
     @Test
     public void testBatchWithCellSizeAndDecrement() {
-        RBatch batch = redisson812.createBatch();
+        RBatch batch = redisson.createBatch();
         RCountMinAsync<String> cms = batch.getCountMin("testBatchCellSize");
 
         cms.initAsync(CountMinInitArgs.dimensions(1000, 5).cellSize(2));
@@ -742,14 +726,14 @@ public class RedissonCountMinTest extends RedisDockerTest {
     @Test
     public void testReactiveAndRxDecrement() {
         RCountMinReactive<String> reactive =
-                redisson812.reactive().getCountMin("testReactiveDecr", StringCodec.INSTANCE);
+                redisson.reactive().getCountMin("testReactiveDecr", StringCodec.INSTANCE);
         reactive.init(CountMinInitArgs.dimensions(1000, 5).cellSize(1)).block();
         assertThat(reactive.add("foo", 10).block()).isEqualTo(10);
         assertThat(reactive.add("foo", -4).block()).isEqualTo(6);
         assertThat(reactive.getInfo().block().getCellSize()).isEqualTo(1);
 
         RCountMinRx<String> rx =
-                redisson812.rxJava().getCountMin("testRxDecr", StringCodec.INSTANCE);
+                redisson.rxJava().getCountMin("testRxDecr", StringCodec.INSTANCE);
         rx.init(CountMinInitArgs.dimensions(1000, 5).cellSize(1)).blockingAwait();
         assertThat(rx.add("foo", 10).blockingGet()).isEqualTo(10);
         assertThat(rx.add("foo", -4).blockingGet()).isEqualTo(6);
