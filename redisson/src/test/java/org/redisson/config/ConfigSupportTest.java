@@ -287,6 +287,28 @@ public class ConfigSupportTest {
         assertThat(new ConfigSupport(true).fromYAML(yaml, Config.class).isSingleConfig()).isTrue();
     }
 
+    @Test
+    public void testDelayStrategiesRoundTrip() throws IOException {
+        Config config = new Config();
+        config.useSingleServer()
+                .setAddress("redis://127.0.0.1:6379")
+                .setRetryDelay(new ConstantDelay(Duration.ofMillis(1500)))
+                .setReconnectionDelay(new FullJitterDelay(Duration.ofMillis(200), Duration.ofSeconds(3)));
+
+        SingleServerConfig single = new ConfigSupport().fromYAML(config.toYAML(), Config.class).getSingleServerConfig();
+        assertThat(((ConstantDelay) single.getRetryDelay()).getDelay()).isEqualTo(Duration.ofMillis(1500));
+        FullJitterDelay full = (FullJitterDelay) single.getReconnectionDelay();
+        assertThat(full.getBaseDelay()).isEqualTo(Duration.ofMillis(200));
+        assertThat(full.getMaxDelay()).isEqualTo(Duration.ofSeconds(3));
+
+        config.useSingleServer().setRetryDelay(new DecorrelatedJitterDelay(Duration.ofMillis(300), Duration.ofSeconds(4)));
+
+        DecorrelatedJitterDelay decorrelated = (DecorrelatedJitterDelay) new ConfigSupport()
+                .fromYAML(config.toYAML(), Config.class).getSingleServerConfig().getRetryDelay();
+        assertThat(decorrelated.getBaseDelay()).isEqualTo(Duration.ofMillis(300));
+        assertThat(decorrelated.getMaxDelay()).isEqualTo(Duration.ofSeconds(4));
+    }
+
     @SuppressWarnings("unchecked")
     private static Set<String> readAllowedClasses(Codec codec) throws Exception {
         java.lang.reflect.Field field = codec.getClass().getDeclaredField("allowedClasses");
