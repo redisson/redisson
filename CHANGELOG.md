@@ -3,6 +3,269 @@ Redisson Releases History
 
 Upgrade to __[Redisson PRO](https://redisson.pro/feature-comparison.html)__ with **advanced features**.
 
+### 10-December-2026 - 4.9.0 released
+
+Feature - Quarkus 4.0 integration  
+Feature - Spring Boot 4.2.0 integration  
+Feature - Spring Data Redis 4.2.0 integration  
+Feature - Helidon 27 integration  
+Feature - [JMS XA Transactions](https://redisson.pro/docs/messaging/#xa-transactions) implementation  
+Feature - [Eclipse JNoSQL](https://redisson.pro/docs/microservices-integration/#eclipse-jnosql) integration  
+Feature - `RSetCacheNative` object added  
+Feature - `bless()`, `unbless()` and `isBlessed()` methods added to `RObject` and `RKeys`, `RKeys.getBlessedKeys()` method added  
+Feature - `RScoredSortedSet.move()` method added  
+Feature - `RBitSet.getIndexes()` method added  
+Feature - `updateLeaseTime()` and `setLeaseTimeIfNotSet()` methods added to `RLock` (thanks to @seakider)  
+Feature - `RBatch.getMap()` methods with `MapOptions` param added (thanks to @ronitgupta138)  
+Feature - `BatchResult.getMinSyncedSlaves()` method added (thanks to @ronitgupta138)  
+Feature - `HybridQueryArgs.explainScore()`, `HNSWVectorOptionalArgs.compression()`, `HNSWVectorOptionalArgs.trainingThreshold()` and `HybridSearchResult.getScoreExplanations()` methods added  
+Feature - `CountMinInitArgs.cellSize()` and `CountMinInfo.getCellSize()` methods added, negative increments support added to `RCountMin`  
+Feature - `Acknowledgment.updateVisibility()` method added for Reliable PubSub  
+Feature - `MessageAckArgs.deliveriesById()` method added, `MessageNegativeAckArgs.failed()` and `rejected()` methods accept delivery numbers by message id  
+Feature - `getDeliveries()`, `getCreationTime()`, `getGroupId()` and `isDuplicate()` methods added to `Message`  
+Feature - `id()` and `groupId()` settings added to `MessageArgs`  
+Feature - `updateVisibility()` method added to RReliablePubSubTopic's PullConsumer and Acknowledgment interfaces  
+Feature - `redisson.reliable-queue.visibility-updates` metric added  
+Feature - RReliablePubSubTopic's `acknowledge()` method returns ids of acknowledged messages  
+Feature - RReliablePubSubTopic's `negativeAcknowledge()` method returns ids of negatively acknowledged messages  
+Feature - ability to specify id with delivery number for validated redelivered message handling by RReliablePubSubTopic's `negativeAcknowledge()`, `acknowledge()` and `updateVisibility()` methods  
+Feature - `MessageArgs.id()` method added  
+Feature - visibility renewal for JMS topic consumers. A held message stays invisible to other consumers while `onMessage()` runs, until `Message.acknowledge()` in `CLIENT_ACKNOWLEDGE` mode, or until `commit()` / `rollback()` in a transacted session. Enabled by default; `RedissonConnectionFactory.setVisibilityRenewal(false)` turns it off  
+Feature - JMS `RedissonConnectionFactory.setRedeliveryDelay()` method added. Delays redelivery after `rollback()`, `recover()`, a rolled-back commit, closing a transacted session, or a `MessageListener` exception in `AUTO_ACKNOWLEDGE` and `DUPS_OK_ACKNOWLEDGE` modes  
+Feature - `redeliveryDelay` and `visibilityRenewal` JNDI connection factory properties added  
+Feature - `Message.isDuplicate()` method added  
+Feature - `Acknowledgment.acknowledge()` method caches result if delivery number specified  
+
+__Breaking change__ - `DeduplicationMode` moved from `org.redisson.api.queue` to `org.redisson.api` package  
+
+Improvement - `RMap.keySet()` performance improved through `NOVALUES` option of `HSCAN` command (thanks to @seakider)  
+Improvement - `fairLockWaitTimeout` setting deprecated, `lockWatchdogTimeout` is used to detect dead `RFairLock` waiters  
+Improvement - a `REDIS_WRITE_ATOMIC` batch can run on a connection the caller acquired  
+Improvement - `ReclosableLatch` reimplemented on top of `CountDownLatch`  
+Improvement - `AsyncSemaphore` executor option removed  
+Improvement - a JMS send refused because the queue or topic is full throws `ResourceAllocationException`  
+Improvement - JMS `Session.commit()` checks that the consumed topic messages are still held before publishing the transaction's sends, and rolls back if one isn't  
+Improvement - when Redisson resends a JMS send whose reply was lost, the resend no longer publishes a second copy  Improvement - Netty updated to 4.2.22.Final  
+Improvement - Kryo lib updated to 5.7.1  
+Improvement - Jackson libs updated to 2.22.4 and 3.2.4  
+Improvement - lz4-java lib updated to 1.11.4  
+Improvement - snappy-java lib updated to 1.1.10.12  
+Improvement - Micrometer lib updated to 1.17.2  
+
+Fixed - lock expires if low `lockWatchdogTimeout` defined  
+Fixed - lock watchdog renews a lock forever after an interrupted `tryLock()` (thanks to @eatmoreduck)  
+Fixed - lock watchdog stops renewing a lock retaken right after unlock (thanks to @eatmoreduck)  
+Fixed - lock watchdog renewal timeouts accumulate after the renewal task restarts (thanks to @oversk7)  
+Fixed - when a thread that already holds a lock without a lease takes it again with a lease, that lease becomes the expiry of the whole lock and the inner `unlock()` turns the watchdog off  
+Fixed - a lock taken without a lease after an earlier lease ran out expires after that lease instead of being renewed by the watchdog  
+Fixed - `ReadLockTask.add()` can leave a read lock untracked for renewal  
+Fixed - a lock, semaphore or latch call that waits fails with `CancellationException` if the wait time of another call for the same object ends at that moment  
+Fixed - the client stays subscribed to the channel of a lock, semaphore or latch if the wait time of a call ends while it joins the subscription of another waiter  
+Fixed - async calls with a wait time fail with `RedisTimeoutException` if it ends during the subscribe step (thanks to @garvit-joshi)  
+Fixed - a cancelled async wait for a lock or a semaphore takes the next release message (thanks to @garvit-joshi)  
+Fixed - `RSemaphore` and `RPermitExpirableSemaphore` `tryAcquireAsync()` methods with a wait time may never complete (thanks to @garvit-joshi)  
+Fixed - a cancelled async wait of `RPermitExpirableSemaphore` keeps the permit  
+Fixed - `RPermitExpirableSemaphore.acquireAsync()` method misses a release after a lease expires  
+Fixed - `RSemaphore` message with a negative permit count throws `IllegalArgumentException`  
+Fixed - `RSemaphore` release message with multiple permits doesn't notify the same amount of waiters  
+Fixed - `RSemaphore.trySetPermits()` method doesn't validate `timeToLive` (thanks to @ultramancode)  
+Fixed - `AsyncSemaphore` loses a permit if a long queue of waiters overflows the stack  
+Fixed - subscription lock permit is lost after a burst of subscribes to an already subscribed channel  
+Fixed - `RFencedLock.lockAndGetToken(leaseTime, unit)` method ignores its lease  
+Fixed - `RFencedLock.tryLockAndGetToken()` method waits for a busy lock instead of returning null  
+Fixed - `RedissonFasterMultiLock` watchdog renews only the first lock taken in a group, other locks of the same group expire while held  
+Fixed - `RedissonFasterMultiLock` async acquisition skips the lease and renewal bookkeeping  
+Fixed - `RedissonFasterMultiLock.isHeldByThread()` method skips the first value and returns true for a lock held by another thread  
+Fixed - `RedissonFasterMultiLock.forceUnlock()` method throws if the lock isn't held and returns false for a held lock with several values  
+Fixed - `RedissonFasterMultiLock.tryLockAsync()` method retried after `NoSyncedSlavesException` acquires the lock for the timer thread  
+Fixed - `RedissonFasterMultiLock` `tryLock()` or `lock()` interrupted while waiting stays renewed  
+Fixed - `RedissonFasterMultiLock` taken as another thread's lease runs out is gone a millisecond later  
+Fixed - when a thread that already holds `RedissonFasterMultiLock` without a lease takes it again with a lease, the inner `unlock()` turns the watchdog off  
+Fixed - `RRateLimiter` `setRate()`, `trySetRate()` and `updateRate()` methods accept zero or negative rate and interval (thanks to @Lyin-OTTF, @stlahxm)  
+Fixed - `RRateLimiter` acquire methods accept negative permits (thanks to @RehanKhatkar)  
+Fixed - `RBatch` with `syncAOF()` executes its commands again on every retry attempt in `IN_MEMORY_ATOMIC` mode, and twice in `IN_MEMORY` mode with `skipResult()`, if AOF is disabled on the Redis node  
+Fixed - `RBatch` with `skipResult()` breaks reply alignment of the commands after it if Redis rejects `CLIENT REPLY OFF` (thanks to @rahulrane50)  
+Fixed - `RBatch` in `IN_MEMORY` mode with `skipResult()` returns without error after an ASK redirect though only its first command is executed, if Redis rejects `CLIENT REPLY OFF`  
+Fixed - `RBatch` in `IN_MEMORY` mode with `skipResult()` sent again after a redirect or a retry leaves the replies of its later commands on the connection, where a command written behind the batch receives them, if Redis rejects `CLIENT REPLY OFF`  
+Fixed - `RBatch` in `IN_MEMORY` mode with `skipResult()` and `syncAOF()` fails with `ClassCastException` instead of `RedisWaitException` if `WAITAOF` returns an error  
+Fixed - `RBatch` in an atomic execution mode fails to decode nested replies  
+Fixed - `RBatch` decodes a reply with the decoder state left by the previous reply  
+Fixed - `RBatch` fails with `IllegalArgumentException: Self-suppression not permitted` if all commands fail with the same exception (thanks to @yngyu)  
+Fixed - `RBatch.discard()` method in `REDIS_READ_ATOMIC` and `REDIS_WRITE_ATOMIC` modes throws `UnsupportedOperationException` and leaves the transaction open  
+Fixed - a `REDIS_WRITE_ATOMIC` batch reports a transaction aborted by WATCH as executed, and fails with `NullPointerException` over RESP3  
+Fixed - commands addressed to a node fail with `UnsupportedOperationException` in a `REDIS_READ_ATOMIC` or `REDIS_WRITE_ATOMIC` batch  
+Fixed - a connection PING sent while a `REDIS_READ_ATOMIC` or `REDIS_WRITE_ATOMIC` batch is open breaks the batch's EXEC  
+Fixed - periodic PING closes connection during batch execution (thanks to @Emryswu)  
+Fixed - `RBatch.randomKeyAsync()` method in a cluster never completes if the master it tries first is empty  
+Fixed - `RBatch.randomKeyAsync()` method in `IN_MEMORY` and `IN_MEMORY_ATOMIC` modes can run before the commands added ahead of it  
+Fixed - `RScript.scriptFlush()` method keeps the scripts in Redisson's cache, so an `RBatch` evaluating one of them afterwards fails with NOSCRIPT  
+Fixed - `CommandDecoder` throws `NullPointerException` if NOAUTH, LOADING, CLUSTERDOWN or another known error is received while no command waits for a reply, as on a Pub/Sub connection  
+Fixed - RClusteredMapCache and RClusteredLocalCachedMapCache doesn't apply maxSize = 0 properly  
+Fixed - closing a JMS consumer in a transacted session returned its messages before `commit()`, so they were delivered and processed again. It affected Spring with a JTA transaction manager, `JmsTemplate.receive()` called from a listener, and a consumer closed from its own `onMessage()`  
+Fixed - JMS `Session.commit()` kept publishing sends after one failed, and calling `commit()` again acknowledged the consumed messages without the failed send. Now it stops at the first failure, rolls back and throws `TransactionRolledBackException`  
+Fixed - a JMS message whose acknowledgement failed was dropped from the session, so calling `commit()` or `acknowledge()` again skipped it and `rollback()` didn't redeliver it  
+Fixed - in JMS `AUTO_ACKNOWLEDGE` mode, a message was redelivered as if the listener had thrown when only the acknowledgement after a successful `onMessage()` failed  
+Fixed - a late acknowledgement of a JMS topic message, sent after its visibility timeout expired, could remove the message from the consumer that received it next. Topic acknowledgements, negative acknowledgements and renewals now carry the delivery number  
+Fixed - `JMSMessageID` was `null` until `commit()` for messages sent in a transacted session. The ID is now chosen by the producer and set when `send()` returns  
+Fixed - message selectors on `JMSMessageID` never matched  
+Fixed - JMS JNDI left a Redisson client running if a connection factory property had an invalid value  
+Fixed - `Session.unsubscribe()` was allowed while an open transaction held messages consumed from the subscription  
+Fixed - a JMS topic consumer left its Redisson pull consumer in the subscription when it closed, so consumer names piled up in durable and shared subscriptions, one per message under Spring with a JTA transaction manager  
+Fixed - a topic message was delivered after its time to live with retention mode `SUBSCRIPTION_REQUIRED_DELETE_PROCESSED` or `SUBSCRIPTION_REQUIRED_RETAIN_ALL`. Topic consumers now check JMSExpiration and acknowledge an expired message  
+Fixed - a message pulled for a topic listener after the listener was removed, the connection stopped or the consumer closed stayed hidden until its visibility timeout. It is now returned at once  
+Fixed - JMS topic processed messages aren't deleted if retentionMode wasn't set to `SUBSCRIPTION_REQUIRED_DELETE_PROCESSED`. JMS topic default retentionMode mode is `SUBSCRIPTION_REQUIRED_DELETE_PROCESSED`
+
+Fixed - `RBitSet` bit field reads fail on read-only replicas, also in `RBatch` (thanks to @ultramancode)  
+Fixed - commands addressed to a replica run on its master  
+Fixed - `RObject.rename()` method across slots in cluster mode reads the object from a replica and drops its TTL  
+Fixed - `RBucket.compareAndSet(CompareAndSetArgs)` and `compareAndDelete()` methods ignore `NameMapper` (thanks to @wyctxwd1)  
+Fixed - `RJsonBucket` and `RBucket.compareAndSet(CompareAndSetArgs)` delete the value if `timeToLive` is below 1 ms (thanks to @ultramancode)  
+Fixed - `RMap.addAndGet()` method throws `NumberFormatException` if integer delta updates decimal value (thanks to @fudianchn)  
+Fixed - `RMapCache.addListener()` method writes the has-listeners flag even if it exists and fails with `RedisReadonlyException` on a read-only node (thanks to @Funzhou000)  
+Fixed - `RList.subList()` reads and value removals fail on empty sublist (thanks to @PHJ2000)  
+Fixed - `RTransaction` commit doesn't check synced slaves, `TransactionSyncException` is thrown now (thanks to @ronitgupta138)  
+Fixed - `RClientSideCaching` returns stale data in cluster mode  
+Fixed - `LocalCacheListener` removes wrong entry from cache if `useObjectAsCacheKey = true` (thanks to @HimanshuJha-2005)  
+Fixed - messages sent before `removeListener()` of the last listener of a channel or pattern are dropped  
+Fixed - sharded topic listeners are lost after slot migration in cluster (thanks to @ElliotXue-crypto)  
+Fixed - `AbstractCacheMap.putIfAbsent()` method doesn't evict entries  
+Fixed - `AbstractCacheMap.put()` method can leave an entry that is never evicted  
+Fixed - `AbstractCacheMap` stays above its size once it is above it  
+Fixed - `LFUCacheMap` eviction that waits for a mapping function blocks all other evictions  
+Fixed - `FastRemovalQueue` stops collecting removed elements (regression since 4.8.0)  
+Fixed - `FailedConnectionDetector.isNodeFailed()` race condition may mark healthy node as failed (thanks to @umar-riswan-ap)  
+Fixed - cancelled connection pool acquisitions mark healthy replicas as failed  
+Fixed - DNS resolution and connection shouldn't be used for offline slaves and sentinels during Sentinel startup (thanks to @junsj119)  
+Fixed - exception is thrown in completion callback of a successful blocking command (thanks to @MoChiUaena)  
+Fixed - a command doesn't complete with an error if its sending fails  
+Fixed - check for invocation of sync methods in async/rx/reactive listeners doesn't work if `nettyExecutor` or `eventLoopGroup` setting is defined  
+Fixed - `Redisson.create()` method accepts a virtual-thread `nettyExecutor` with EPOLL or KQUEUE transport  
+Fixed - Config copy constructor drops `tcpKeepAlive`, `tcpKeepAliveCount`, `tcpKeepAliveIdle`, `tcpKeepAliveInterval`, `tcpUserTimeout` and `tcpNoDelay` settings (thanks to @renechoi)  
+Fixed - `toYAML()` method loses the settings of `ConstantDelay`, `FullJitterDelay` and `DecorrelatedJitterDelay`  
+Fixed - YAML config with `retryInterval` or an unknown setting fails to load with `NullPointerException`  
+Fixed - `RedissonNode` registers `mapReduceWorkers` amount of workers for each `RExecutorService` instead of the amount set in `executorServiceWorkers` (regression since 4.0.0)  
+Fixed - `RedissonNode.start()` method throws `executorsAmount can't be lower than 1` error if `mapReduceWorkers = -1` and `executorServiceWorkers` is defined (regression since 4.0.0)  
+Fixed - `RExecutorService` decodes tasks with the codec of the `RExecutorService` that first ran a task of the same class in the JVM, so tasks fail with `Unable to initialize codec with ClassLoader parameter` error if the codecs differ  
+Fixed - `RExecutorService` can't decode regular tasks with an empty lambda body (thanks to @gky051224)  
+Fixed - cron schedules skip the repeated hour if clocks go back (thanks to @farisbasha)  
+Fixed - `JsonForyCodec` throws `Unsupported JSON object type interface java.io.Serializable` exception  
+Fixed - `JsonForyCodec` doesn't support objects without no-args constructor  
+Fixed - `JsonForyCodec` doesn't support final classes (now it's compatible with Hibernate cache)  
+Fixed - `Collections.empty`, `Collections.unmodifiable`, `Collections.singleton` collections handling by `JsonForyCodec`  
+Fixed - Spring Cache async lookups return null instead of cached null value (thanks to @fudianchn)  
+Fixed - Quarkus native build requires both Jackson 2 and Jackson 3 libraries  
+Fixed - Quarkus Cache settings defined with `quarkus.cache.redisson` prefix are ignored  
+Fixed - Quarkus Cache doesn't apply `expire-after-write` and `expire-after-access` settings to `@CacheResult` values  
+Fixed - cancelled Quarkus Cache `get()` leaves the key locked  
+Fixed - Spring Data Redis reactive unsubscribe() and pUnsubscribe() drop messages Redis sent before them  
+Fixed - Spring Data Redis cluster commands and commands addressed to a node block forever in a pipeline, and block or throw in a transaction  
+Fixed - Spring Data Redis setGet() result is dropped from a pipeline or transaction when filterOkResponses is on  
+Fixed - Spring Data Redis reactive receiveLater(), listenToChannelLater() and listenToPatternLater() never complete when another subscription of the client holds the channel or pattern  
+Fixed - Spring Data Redis reactive decrBy() with a negative delta fails with ERR value is not a valid float  
+Fixed - Spring Data Redis reactive geoRadius(), geoRadiusByMember() and geoDist() fail with ERR unsupported unit provided for a distance without a unit  
+Fixed - Spring Data Redis reactive eval() and evalSha() throw NullPointerException for a list result with a nil element  
+Fixed - Spring Data Redis getClusterConnection() and getReactiveClusterConnection() of RedissonConnectionFactory throw InvalidDataAccessResourceUsageException outside cluster mode instead of InvalidDataAccessApiUsageException  
+Fixed - Spring Data Redis geoDist() of a member that doesn't exist throws instead of returning null  
+Fixed - Spring Data Redis reactive cluster time(node) always fails with ClassCastException  
+Fixed - Spring Data Redis reactive clusterGetReplicas() returns the masters instead of the master's replicas  
+Fixed - Spring Data Redis clusterGetMasterReplicaMap() leaves out masters without replicas  
+Fixed - Spring Data Redis cluster commands addressed to a node the cluster doesn't know throw NullPointerException  
+Fixed - Spring Data Redis cluster flushDb(FlushOption) and flushAll(FlushOption) flush one master only  
+Fixed - Spring Data Redis cluster rename() across slots fails with BUSYKEY when the new key exists  
+Fixed - Spring Data Redis reactive cluster rename() and renameNX() across slots keep the old key  
+Fixed - Spring Data Redis reactive lPos() with a count fails with ClassCastException  
+Fixed - Spring Data Redis lPos() in a pipeline or transaction returns a Long or null instead of a list  
+Fixed - Spring Data Redis reactive mGet() returns an empty buffer for a key that doesn't exist  
+Fixed - Spring Data Redis reactive hMGet(), hGetDel() and hGetEx() complete empty when no field has a value  
+Fixed - Spring Data Redis reactive cluster mGet(), mSet() and mDel() across slots fail with CROSSSLOT  
+Fixed - Spring Data Redis isQueueing() is false between multi() and exec() inside a pipeline  
+Fixed - Spring Data Redis eval() and evalSha() in a pipeline or transaction throw UnsupportedOperationException  
+Fixed - Spring Data Redis cluster info(), getConfig(), setConfig(), resetConfigStats() and rewriteConfig() address one node  
+Fixed - Spring Data Redis WATCH doesn't protect a transaction once the connection pool is busy  
+Fixed - Spring Data Redis exec() of a transaction aborted by WATCH returns a list of nulls instead of null  
+Fixed - Spring Data Redis cluster discard() leaves the transaction open on every master but one  
+Fixed - Spring Data Redis unsubscribe() removes the listeners of other subscriptions to the same channel  
+Fixed - Spring Data Redis reactive receive() drops messages on channels and patterns that aren't valid UTF-8  
+Fixed - Spring Data Redis reactive receive() never delivers channels and patterns subscribed after it started  
+Fixed - Spring Data Redis reactive unsubscribe() and cancel() remove the listeners of other subscriptions to the same channel  
+Fixed - Spring Data Redis reactive pUnsubscribe() without arguments leaves the patterns subscribed  
+Fixed - Spring Data Redis RedissonConnection.close() leaves an active subscription running  
+Fixed - Spring Data Redis xRead() and xReadGroup() over RESP3 label the records of every stream with the first stream's key  
+Fixed - Spring Data Redis xRead() and xReadGroup() corrupt stream keys that aren't valid UTF-8  
+Fixed - Spring Data Redis xInfoGroups() and xInfoConsumers() drop the entries-read, lag and inactive fields  
+Fixed - Spring Data Redis RedissonConnection.getClientList() returns Strings instead of RedisClientInfo  
+Fixed - Spring Data Redis RedissonConnection.idletime() of a missing key throws NullPointerException  
+Fixed - Spring Data Redis ping() and digest() return byte[] in a pipeline or transaction  
+Fixed - Spring Data Redis RedissonConnection.flushAll() inside multi() breaks the transaction  
+Fixed - Spring Data Redis a command Redis rejects inside multi() throws a raw CompletionException  
+Fixed - Spring Data Redis a transaction inside a pipeline swallows the commands pipelined around it  
+Fixed - Spring Data Redis unwatch() inside multi() or a pipeline and watch() inside a pipeline block forever  
+Fixed - Spring Data Redis RedissonConnection.execute() fails for most commands, and for every command on a cluster  
+Fixed - Spring Data Redis clusterGetKeysInSlot() returns nothing for slots of every master but the first  
+Fixed - Spring Data Redis reactive cluster commands addressed to a node fail with Redisson exceptions instead of DataAccessException  
+Fixed - Spring Data Redis clusterForget() leaves the node known to the rest of the cluster  
+Fixed - Spring Data Redis clusterReplicate() sends CLUSTER REPLICATE to the master with the replica's id  
+Fixed - Spring Data Redis reactive clusterMeet() sends CLUSTER MEET to the node it should introduce  
+Fixed - Spring Data Redis RedissonConnection.getSentinelConnection() always throws "No sentinels configured."  
+Fixed - Spring Data Redis cluster exists(), touch(), unlink(), mSetNX() and sort() with a store key fail with CROSSSLOT  
+Fixed - Spring Data Redis cluster set commands across slots fail with CROSSSLOT  
+Fixed - Spring Data Redis cluster rPopLPush(), bRPopLPush(), bLPop() and bRPop() across slots fail with CROSSSLOT  
+Fixed - Spring Data Redis reactive cluster set commands, exists(), touch() and rPopLPush() across slots fail with CROSSSLOT  
+Fixed - Spring Data Redis keys(), dbSize(), randomKey() and flushAll() in a pipeline shift the results of the commands after them  
+Fixed - Spring Data Redis reactive sInterCard() always throws IllegalArgumentException  
+Fixed - Spring Data Redis reactive hSetEx() throws ClassCastException and ignores the reply  
+Fixed - Spring Data Redis RedissonStreamCommands.xPending() ignores the minimum idle time  
+Fixed - Spring Data Redis reactive keys() corrupts binary keys  
+Fixed - Spring Data Redis reactive keys(node, pattern) returns the keys of every node  
+Fixed - Spring Data Redis RedissonClusterConnection.flushDb(), flushAll(), rewriteConfig() and time() on a node throw StackOverflowError  
+Fixed - Spring Data Redis zPopMin(), zPopMax(), zUnionWithScores(), zInterWithScores(), zDiffWithScores() and zRandMemberWithScore() throw ClassCastException over RESP3  
+Fixed - Spring Data Redis RedissonConnection.zRandMemberWithScore() fails with ERR value is not an integer  
+Fixed - Spring Data Redis RedissonConnection score ranges with Integer or Long bounds fail with ERR min or max is not a float  
+Fixed - Spring Data Redis RedissonConnection.zRangeStoreRevByScore() and zRangeStoreRevByLex() store nothing  
+Fixed - Spring Data Redis reactive zRange() and zRemRangeByRank() throw NoSuchElementException on an unbounded range  
+Fixed - Spring Data Redis reactive zRangeByLex(), zRevRangeByLex() and zRemRangeByLex() return nothing for a range with an unbounded side  
+Fixed - Spring Data Redis reactive zLexCount() throws ClassCastException  
+Fixed - Spring Data Redis reactive zScan() throws ClassCastException  
+Fixed - Spring Data Redis reactive zDiffWithScores() always throws IllegalArgumentException  
+Fixed - Spring Data Redis reactive zRangeStore commands send malformed ranges  
+Fixed - Spring Data Redis reactive zAdd() ignores GT and LT  
+Fixed - Spring Data Redis geo commands drop the distance when coordinates are requested  
+Fixed - Spring Data Redis geoRadius() and geoRadiusByMember() ignore ANY  
+Fixed - Spring Data Redis reactive geoSearch() and geoSearchStore() from a member throw ClassCastException  
+Fixed - Spring Data Redis xPending() without a count fails or returns at most 10 messages  
+Fixed - Spring Data Redis reactive xInfo() throws ClassCastException, and xInfo() loses the entry ids  
+Fixed - Spring Data Redis reactive xGroupCreate() always creates the stream  
+Fixed - Spring Data Redis xGroupDelConsumer() reports a failure for a consumer without pending messages  
+Fixed - Spring Data Redis reactive getSet() and setNX() always throw IllegalArgumentException  
+Fixed - Spring Data Redis reactive expire() drops milliseconds, and the expire commands ignore ExpirationOptions  
+Fixed - Spring Data Redis reactive copy() ignores REPLACE  
+Fixed - Spring Data Redis reactive sMIsMember() always returns false  
+Fixed - Spring Data Redis reactive hRandFieldWithValues() returns no values, and hRandField() fails without a positive count  
+Fixed - Spring Data Redis reactive randomKey() emits a byte[] instead of a ByteBuffer  
+Fixed - Spring Data Redis reactive lPop() and rPop() with a count below 1 pop an element and throw ClassCastException  
+Fixed - Spring Data Redis SCAN ignores the type filter and corrupts binary patterns, and reactive scan() corrupts binary keys  
+Fixed - Spring Data Redis reactive zRandMemberWithScore() with a negative count drops repeated members  
+Fixed - Spring Data Redis RedissonConnection lex ranges with binary bounds match the wrong members  
+Fixed - Spring Data Redis RedissonConnection.setGet() is routed to a replica and fails with READONLY  
+Fixed - Spring Data Redis RedissonStreamCommands.xAdd() ignores XAddOptions except MAXLEN  
+Fixed - Spring Data Redis RedissonStreamCommands.xDelEx() and xAckDel() throw NullPointerException in pipeline and transaction  
+Fixed - Spring Data Redis RedissonConnection.bZPopMin() and bZPopMax() throw IndexOutOfBoundsException when the timeout expires  
+Fixed - Spring Data Redis blocking pops with a timeout under one second block forever  
+Fixed - Spring Data Redis RedissonConnection.bLMove() sends the destination key as the timeout  
+Fixed - Spring Data Redis reactive bZPopMin() and bZPopMax() send the count as an extra key  
+Fixed - Spring Data Redis RedissonStreamCommands.xClaim() and xClaimJustId() ignore IDLE, TIME, RETRYCOUNT and FORCE  
+Fixed - Spring Data Redis RedissonConnection.sort() with a store key fails with ERR syntax error  
+Fixed - Spring Data Redis BITFIELD, HEXPIREAT, HGETEX and XREADGROUP are routed to a replica and fail with READONLY  
+Fixed - Spring Data Redis RedissonStreamCommands.xPending() throws NullPointerException over RESP3 when nothing is pending  
+Fixed - Spring Data Redis RedissonConnection.bitField() ignores the overflow mode of INCRBY  
+Fixed - Spring Data Redis RedisMessageListenerContainer.addMessageListener() blocks forever on a channel or pattern the container already listens to if another subscription of the client subscribed it first  
+Fixed - Spring Data Redis cluster rename() and renameNX() across slots read the key from a replica and can skip the rename  
+Fixed - Spring Data Redis reactive xAdd(), xTrim() and xClaim() ignore passed options (thanks to @wn1331)  
+Fixed - Spring Data Redis reactive xClaimJustId() fails to decode the reply (thanks to @wn1331)  
+Fixed - Spring Data Redis RedissonConnection.hSetEx() sends malformed HSETEX command (thanks to @stlahxm)  
+Fixed - Spring Data Redis RedissonConnection.hGetEx() sends HGETDEL instead of HGETEX (thanks to @kdelay)  
+Fixed - Spring Data Redis reactive set() and setGet() ignore SetCondition (thanks to @kdelay)  
+
 ### 02-October-2026 - 4.8.0 released
 
 Feature - [Redisson AI](https://redisson.pro/docs/data-and-services/ai/) implemented  
