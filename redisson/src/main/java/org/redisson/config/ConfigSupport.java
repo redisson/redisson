@@ -29,7 +29,9 @@ import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.Constructor;
+import org.yaml.snakeyaml.error.YAMLException;
 import org.yaml.snakeyaml.introspector.BeanAccess;
+import org.yaml.snakeyaml.introspector.MissingProperty;
 import org.yaml.snakeyaml.introspector.Property;
 import org.yaml.snakeyaml.introspector.PropertyUtils;
 import org.yaml.snakeyaml.nodes.MappingNode;
@@ -122,15 +124,20 @@ public class ConfigSupport {
 
         @Override
         public Property getProperty(Class<?> type, String name) {
-            if (isIgnoredProperty(name)) {
-                return null;
-            }
-
             Property property = findProperty(type, name, false);
             if (property == null && useCaseInsensitive) {
                 property = findProperty(type, name, true);
             }
 
+            if (isIgnoredProperty(name) && (property == null || !property.isWritable())) {
+                return new MissingProperty(name);
+            }
+            if (property == null) {
+                if (isSkipMissingProperties()) {
+                    return new MissingProperty(name);
+                }
+                throw new YAMLException("Unable to find property '" + name + "' on class: " + type.getName());
+            }
             return property;
         }
 

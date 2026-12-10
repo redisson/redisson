@@ -10,6 +10,7 @@ import org.redisson.codec.Kryo5Codec;
 import org.redisson.client.codec.Codec;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -248,6 +249,42 @@ public class ConfigSupportTest {
         Config roundTrip = new ConfigSupport().fromYAML(config.toYAML(), Config.class);
         assertThat(roundTrip.getClusterServersConfig().getReadMode()).isEqualTo(ReadMode.AZ_AFFINITY_SLAVES_AND_MASTER);
         assertThat(roundTrip.getClusterServersConfig().getClientAvailabilityZone()).isEqualTo("Uocm:PHX-AD-1");
+    }
+
+    @Test
+    public void testDeprecatedRetryIntervalIsRead() {
+        String yaml = "singleServerConfig:\n"
+                + "  address: \"redis://127.0.0.1:6379\"\n"
+                + "  retryInterval: 1500\n";
+
+        Config config = new ConfigSupport().fromYAML(yaml, Config.class);
+        assertThat(config.getSingleServerConfig().getRetryDelay().calcDelay(0)).isEqualTo(Duration.ofMillis(1500));
+
+        Config caseInsensitive = new ConfigSupport(true).fromYAML(yaml, Config.class);
+        assertThat(caseInsensitive.getSingleServerConfig().getRetryDelay().calcDelay(0)).isEqualTo(Duration.ofMillis(1500));
+    }
+
+    @Test
+    public void testUnknownProperty() {
+        String yaml = "singleServerConfig:\n"
+                + "  address: \"redis://127.0.0.1:6379\"\n"
+                + "  retryIntervall: 1500\n";
+
+        Config config = new ConfigSupport().fromYAML(yaml, Config.class);
+        assertThat(config.getSingleServerConfig().getAddress()).isEqualTo("redis://127.0.0.1:6379");
+
+        assertThatThrownBy(() -> new ConfigSupport(true).fromYAML(yaml, Config.class))
+                .hasStackTraceContaining("Unable to find property 'retryIntervall'");
+    }
+
+    @Test
+    public void testDerivedFlagIsSkipped() {
+        String yaml = "singleConfig: false\n"
+                + "singleServerConfig:\n"
+                + "  address: \"redis://127.0.0.1:6379\"\n";
+
+        assertThat(new ConfigSupport().fromYAML(yaml, Config.class).isSingleConfig()).isTrue();
+        assertThat(new ConfigSupport(true).fromYAML(yaml, Config.class).isSingleConfig()).isTrue();
     }
 
     @SuppressWarnings("unchecked")
