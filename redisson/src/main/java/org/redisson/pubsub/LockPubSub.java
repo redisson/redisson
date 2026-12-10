@@ -47,7 +47,11 @@ public class LockPubSub extends PublishSubscribe<RedissonLockEntry> {
         } else if (message.equals(READ_UNLOCK_MESSAGE)) {
             value.tryRunAllListeners();
 
-            value.getLatch().release(value.getLatch().getQueueLength());
+            // At least one permit, like UNLOCK_MESSAGE above: a reader that has
+            // subscribed and retried but has not started waiting on the latch yet
+            // is not in the queue, and releasing zero permits would lose this
+            // notification and leave it waiting for the old lock TTL.
+            value.getLatch().release(Math.max(1, value.getLatch().getQueueLength()));
         }
     }
 
