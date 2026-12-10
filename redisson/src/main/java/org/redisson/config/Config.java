@@ -677,6 +677,11 @@ public class Config {
      * the queue for at most about two intervals. The clocks of the Redisson clients that
      * share a fair lock must agree to within this interval minus a third of it.
      * <p>
+     * The watchdog renews a lock every third of this interval. Each renewal must reach Redis
+     * before the lock expires, so a short interval leaves little room for network latency
+     * and pauses of the client. Below 1 second, the client's timer runs in steps of at most
+     * a tenth of the interval, so that renewals are not late.
+     * <p>
      * Default is 30000 milliseconds
      *
      * @param lockWatchdogTimeout timeout in milliseconds

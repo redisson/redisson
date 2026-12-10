@@ -13,6 +13,7 @@ import org.redisson.client.RedisClientConfig;
 import org.redisson.client.RedisConnection;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisStrictCommand;
+import org.redisson.config.ConstantDelay;
 import org.redisson.config.NameMapper;
 import org.redisson.api.RLock;
 import org.redisson.api.RScript;
@@ -24,6 +25,7 @@ import org.redisson.pubsub.LockPubSub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1178,6 +1180,21 @@ public class RedissonFairLockTest extends BaseConcurrentTest {
         assertThat(acquired).isTrue();
         assertThat(queue.readAll()).isEmpty();
         assertThat(alive.readAll()).isEmpty();
+        redisson.shutdown();
+    }
+
+    @Test
+    public void testShortWatchdogTimeoutKeepsLockHeld() throws InterruptedException {
+        Config config = createConfig().setLockWatchdogTimeout(100);
+        config.useSingleServer().setRetryDelay(new ConstantDelay(Duration.ofMillis(1500)));
+        RedissonClient redisson = Redisson.create(config);
+        RLock lock = redisson.getFairLock("testShortWatchdogTimeoutKeepsLockHeld");
+
+        assertThat(lock.tryLock(200, -1, TimeUnit.MILLISECONDS)).isTrue();
+        Thread.sleep(1000);
+        assertThat(lock.isHeldByCurrentThread()).isTrue();
+
+        lock.unlock();
         redisson.shutdown();
     }
 

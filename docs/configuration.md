@@ -200,6 +200,8 @@ RLock object watchdog timeout in milliseconds. This parameter is only used if an
 
 The same interval bounds a thread waiting for a fair lock: the watchdog renews its queue entry, and the entry is removed once a full interval has passed without a renewal, so the waiting threads of a crashed client block the queue for at most about two such intervals. The clocks of the Redisson clients that share a fair lock must agree to within this interval minus a third of it.
 
+The watchdog renews a lock every third of this interval. Each renewal must reach Redis before the lock expires, so a short interval leaves little room for network latency and pauses of the client. Below 1 second, the client's timer runs in steps of at most a tenth of the interval, so that renewals are not late.
+
 **fairLockWaitTimeout**
 
 Default value: `300000`
