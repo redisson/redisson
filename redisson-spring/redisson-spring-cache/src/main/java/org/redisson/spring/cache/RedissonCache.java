@@ -82,12 +82,7 @@ public class RedissonCache implements Cache {
 
     @Override
     public ValueWrapper get(Object key) {
-        Object value;
-        if (mapCache != null && config.getMaxIdleTime() == 0 && config.getMaxSize() == 0) {
-            value = mapCache.getWithTTLOnly(key);
-        } else {
-            value = map.get(key);
-        }
+        Object value = getValue(key);
 
         if (value == null) {
             addCacheMiss();
@@ -98,12 +93,7 @@ public class RedissonCache implements Cache {
     }
 
     public <T> T get(Object key, Class<T> type) {
-        Object value;
-        if (mapCache != null && config.getMaxIdleTime() == 0 && config.getMaxSize() == 0) {
-            value = mapCache.getWithTTLOnly(key);
-        } else {
-            value = map.get(key);
-        }
+        Object value = getValue(key);
 
         if (value == null) {
             addCacheMiss();
@@ -166,7 +156,7 @@ public class RedissonCache implements Cache {
     }
 
     public CompletableFuture<?> retrieve(Object key) {
-        RFuture<Object> f = map.getAsync(key);
+        RFuture<Object> f = getValueAsync(key);
         return f.thenApply(value -> {
             if (value == null) {
                 addCacheMiss();
@@ -254,6 +244,21 @@ public class RedissonCache implements Cache {
         return value.getClass().getName().equals(NullValue.class.getName());
     }
 
+    private Object getValue(Object key) {
+        if (mapCache != null && config.getMaxIdleTime() == 0
+                && (config.getMaxSize() == 0 || config.isUseTTLOnlyRead())) {
+            return mapCache.getWithTTLOnly(key);
+        }
+        return map.get(key);
+    }
+
+    private RFuture<Object> getValueAsync(Object key) {
+        if (mapCache != null && config.getMaxIdleTime() == 0 && config.isUseTTLOnlyRead()) {
+            return mapCache.getWithTTLOnlyAsync(key);
+        }
+        return map.getAsync(key);
+    }
+
     private ValueWrapper toValueWrapper(Object value) {
         if (value == null) {
             return null;
@@ -265,12 +270,7 @@ public class RedissonCache implements Cache {
     }
 
     public <T> T get(Object key, Callable<T> valueLoader) {
-        Object value;
-        if (mapCache != null && config.getMaxIdleTime() == 0 && config.getMaxSize() == 0) {
-            value = mapCache.getWithTTLOnly(key);
-        } else {
-            value = map.get(key);
-        }
+        Object value = getValue(key);
 
         if (value == null) {
             addCacheMiss();
