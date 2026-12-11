@@ -44,8 +44,8 @@ import org.redisson.connection.pool.SlaveConnectionPool;
 import org.redisson.misc.RedisURI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.ComposeContainer;
 import org.testcontainers.containers.ContainerState;
-import org.testcontainers.containers.DockerComposeContainer;
 import org.testcontainers.containers.FixedHostPortGenericContainer;
 import org.testcontainers.containers.GenericContainer;
 
@@ -1340,14 +1340,14 @@ public class RedissonTest extends RedisDockerTest {
             }
             data.redisson().shutdown();
 
-            DockerComposeContainer environment = (DockerComposeContainer) data.container();
+            ComposeContainer environment = (ComposeContainer) data.container();
             List<ContainerState> nodes = new ArrayList<>();
             for (int i = 1; i <= 6; i++) {
-                Optional<ContainerState> cc = environment.getContainerByServiceName("redis-node-" + i);
+                Optional<ContainerState> cc = environment.getContainerByServiceName("redis-node-" + i + "-1");
                 nodes.add(cc.get());
             }
 
-            Optional<ContainerState> cc2 = environment.getContainerByServiceName("redis-node-1");
+            Optional<ContainerState> cc2 = environment.getContainerByServiceName("redis-node-1-1");
             Ports.Binding[] mp = cc2.get().getContainerInfo().getNetworkSettings()
                     .getPorts().getBindings().get(new ExposedPort(cc2.get().getExposedPorts().get(0)));
 

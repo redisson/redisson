@@ -358,16 +358,14 @@ public class RedisDockerTest {
     }
 
     private static ClusterData createCluster(String composeFile) {
-        DockerComposeContainer environment =
-                new DockerComposeContainer(new File(composeFile))
-                        // TODO fix
-                        .withOptions("--compatibility")
-                        .withExposedService("redis-node-1", 6379)
-                        .withExposedService("redis-node-2", 6379)
-                        .withExposedService("redis-node-3", 6379)
-                        .withExposedService("redis-node-4", 6379)
-                        .withExposedService("redis-node-5", 6379)
-                        .withExposedService("redis-node-6", 6379);
+        ComposeContainer environment =
+                new ComposeContainer(new File(composeFile))
+                        .withExposedService("redis-node-1-1", 6379)
+                        .withExposedService("redis-node-2-1", 6379)
+                        .withExposedService("redis-node-3-1", 6379)
+                        .withExposedService("redis-node-4-1", 6379)
+                        .withExposedService("redis-node-5-1", 6379)
+                        .withExposedService("redis-node-6-1", 6379);
 
         environment.start();
 
@@ -379,11 +377,11 @@ public class RedisDockerTest {
 
         List<ContainerState> nodes = new ArrayList<>();
         for (int i = 1; i <= 6; i++) {
-            Optional<ContainerState> cc = environment.getContainerByServiceName("redis-node-" + i);
+            Optional<ContainerState> cc = environment.getContainerByServiceName("redis-node-" + i + "-1");
             nodes.add(cc.get());
         }
 
-        Optional<ContainerState> cc2 = environment.getContainerByServiceName("redis-node-1");
+        Optional<ContainerState> cc2 = environment.getContainerByServiceName("redis-node-1-1");
         Ports.Binding[] mp = cc2.get().getContainerInfo().getNetworkSettings()
                 .getPorts().getBindings().get(new ExposedPort(cc2.get().getExposedPorts().get(0)));
 
@@ -448,9 +446,8 @@ public class RedisDockerTest {
     record ReplicatedData(Startable container, RedissonClient redisson, List<ContainerState> nodes) {}
 
     private static ReplicatedData createReplicated() {
-        DockerComposeContainer environment =
-                new DockerComposeContainer(new File("src/test/resources/docker-compose-redis-replicated.yml"))
-                        .withOptions("--compatibility")
+        ComposeContainer environment =
+                new ComposeContainer(new File("src/test/resources/docker-compose-redis-replicated.yml"))
                         .withExposedService("redis-master", 6379)
                         .withExposedService("redis-replica", 6379);
 
