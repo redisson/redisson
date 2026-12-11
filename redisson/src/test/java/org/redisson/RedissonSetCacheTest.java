@@ -9,6 +9,7 @@ import org.redisson.api.RSetCache;
 import org.redisson.api.listener.SetAddListener;
 import org.redisson.client.codec.IntegerCodec;
 import org.redisson.eviction.EvictionScheduler;
+import org.redisson.eviction.SetCacheEvictionTask;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.listener.SetExpiredListener;
 import org.redisson.config.Config;
@@ -859,6 +860,78 @@ public class RedissonSetCacheTest extends RedisDockerTest {
             set.destroy();
         } finally {
             redisson.shutdown();
+        }
+    }
+
+    private static RedissonClient createClient(int minCleanUpDelay, int maxCleanUpDelay) {
+        Config config = createConfig();
+        config.setMinCleanUpDelay(minCleanUpDelay);
+        config.setMaxCleanUpDelay(maxCleanUpDelay);
+        return Redisson.create(config);
+    }
+
+    @Test
+    public void testExpiredListenerInOtherClient() {
+        RedissonClient listenerClient = createClient(3600, 3600);
+        RedissonClient evictingClient = createClient(1, 2);
+        try {
+            List<Integer> expired = Collections.synchronizedList(new ArrayList<>());
+            listenerClient.<Integer>getSetCache("expiredOtherClient")
+                    .addListener((SetExpiredListener<Integer>) expired::add);
+
+            RSetCache<Integer> set = evictingClient.getSetCache("expiredOtherClient");
+            set.add(1, 1, TimeUnit.SECONDS);
+            set.add(2, 1, TimeUnit.SECONDS);
+            set.add(3);
+
+            Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> expired.size() == 2);
+            Awaitility.await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(5))
+                    .until(() -> expired.size() == 2);
+            assertThat(expired).containsExactlyInAnyOrder(1, 2);
+        } finally {
+            listenerClient.shutdown();
+            evictingClient.shutdown();
+        }
+    }
+
+    @Test
+    public void testNoDuplicateExpiredEventsAcrossClients() {
+        RedissonClient listenerClient = createClient(3600, 3600);
+        List<RedissonClient> evictingClients = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            evictingClients.add(createClient(1, 2));
+        }
+        try {
+            List<Integer> expired = Collections.synchronizedList(new ArrayList<>());
+            listenerClient.<Integer>getSetCache("expiredNoDup")
+                    .addListener((SetExpiredListener<Integer>) expired::add);
+
+            for (RedissonClient client : evictingClients) {
+                client.getSetCache("expiredNoDup");
+            }
+            RSetCache<Integer> set = evictingClients.get(0).getSetCache("expiredNoDup");
+            for (int i = 0; i < 300; i++) {
+                set.add(i, 1, TimeUnit.SECONDS);
+            }
+
+            Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> expired.size() >= 300);
+            Awaitility.await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(5))
+                    .until(() -> expired.size() == 300);
+            assertThat(new HashSet<>(expired)).hasSize(300);
+            assertThat(redisson.getScoredSortedSet("expiredNoDup").size()).isZero();
+        } finally {
+            listenerClient.shutdown();
+            evictingClients.forEach(RedissonClient::shutdown);
+        }
+    }
+
+    @Test
+    public void testEvictionRunIsNotSkipped() throws InterruptedException, ExecutionException {
+        SetCacheEvictionTask task = new SetCacheEvictionTask("evictNoSkip", "evictNoSkipChannel",
+                ((Redisson) redisson).getCommandExecutor(), "publish");
+        for (int i = 0; i < 2; i++) {
+            CompletionStage<Integer> run = Reflect.on(task).call("execute").get();
+            assertThat(run.toCompletableFuture().get()).isZero();
         }
     }
 }

@@ -15,7 +15,6 @@
  */
 package org.redisson.eviction;
 
-import org.redisson.RedissonObject;
 import org.redisson.api.RFuture;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommands;
@@ -37,7 +36,6 @@ public class SetCacheEvictionTask extends EvictionTask {
 
     private final String name;
     private final String expiredChannelName;
-    private final String executeTaskOnceLatchName;
     private final String publishCommand;
 
     public SetCacheEvictionTask(String name, String expiredChannelName,
@@ -45,7 +43,6 @@ public class SetCacheEvictionTask extends EvictionTask {
         super(executor);
         this.name = name;
         this.expiredChannelName = expiredChannelName;
-        this.executeTaskOnceLatchName = RedissonObject.prefixName("redisson__execute_task_once_latch", name);
         this.publishCommand = publishCommand;
     }
 
@@ -56,16 +53,11 @@ public class SetCacheEvictionTask extends EvictionTask {
 
     @Override
     CompletionStage<Integer> execute() {
-        int latchExpireTime = Math.min(delay, 30);
         RFuture<Integer> expiredFuture = executor.evalWriteNoRetryAsync(name, LongCodec.INSTANCE, RedisCommands.EVAL_INTEGER,
-                "if redis.call('setnx', KEYS[3], ARGV[4]) == 0 then "
-                 + "return -1;"
-              + "end;"
-              + "redis.call('expire', KEYS[3], ARGV[3]); "
-              + "local expiredValues = redis.call('zrangebyscore', KEYS[1], 0, ARGV[1], 'limit', 0, ARGV[2]); "
+                "local expiredValues = redis.call('zrangebyscore', KEYS[1], 0, ARGV[1], 'limit', 0, ARGV[2]); "
               + "for i, v in ipairs(expiredValues) do "
                   + "local msg = struct.pack('Lc0', string.len(v), v); "
-                  + "local listeners = redis.call(ARGV[5], KEYS[2], msg); "
+                  + "local listeners = redis.call(ARGV[3], KEYS[2], msg); "
                   + "if (listeners == 0) then "
                       + "break;"
                   + "end; "
@@ -74,8 +66,8 @@ public class SetCacheEvictionTask extends EvictionTask {
                   + "redis.call('zrem', KEYS[1], unpack(expiredValues, i, math.min(i+4999, table.getn(expiredValues)))); "
               + "end; "
               + "return #expiredValues;",
-              Arrays.asList(name, expiredChannelName, executeTaskOnceLatchName),
-              System.currentTimeMillis(), keysLimit, latchExpireTime, 1, publishCommand);
+              Arrays.asList(name, expiredChannelName),
+              System.currentTimeMillis(), keysLimit, publishCommand);
 
         return expiredFuture;
     }
