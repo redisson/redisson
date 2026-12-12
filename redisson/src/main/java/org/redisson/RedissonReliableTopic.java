@@ -28,6 +28,7 @@ import org.redisson.client.protocol.RedisCommands;
 import org.redisson.codec.CompositeCodec;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.misc.CompletableFutureWrapper;
+import org.redisson.misc.WrappedLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,7 +40,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  *
@@ -69,18 +69,44 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         }
     }
 
+    private final class Subscription {
+
+        private final String id = getServiceManager().generateId();
+        private CompletionStage<Void> ready;
+        private volatile RFuture<?> readFuture;
+        private volatile Timeout timeoutTask;
+
+        boolean isActive() {
+            return subscription == this;
+        }
+
+        boolean stop() {
+            return lock.execute(() -> {
+                if (!isActive()) {
+                    return false;
+                }
+
+                subscription = null;
+                if (readFuture != null) {
+                    readFuture.cancel(false);
+                }
+                if (timeoutTask != null) {
+                    timeoutTask.cancel();
+                }
+                return true;
+            });
+        }
+    }
+
     private final Map<String, Entry> listeners = new ConcurrentHashMap<>();
-    private final String subscriberId;
-    private volatile RFuture<Map<StreamMessageId, Map<String, Object>>> readFuture;
-    private volatile Timeout timeoutTask;
+    private final WrappedLock lock = new WrappedLock();
+    private volatile Subscription subscription;
     private final RStream<String, Object> stream;
-    private final AtomicBoolean subscribed = new AtomicBoolean();
     private final String timeoutName;
 
     RedissonReliableTopic(Codec codec, CommandAsyncExecutor commandExecutor, String name) {
         super(codec, commandExecutor, name);
         stream = new RedissonStream<>(new CompositeCodec(StringCodec.INSTANCE, codec), commandExecutor, name);
-        this.subscriberId = getServiceManager().generateId();
         this.timeoutName = getTimeout(getRawName());
     }
 
@@ -113,8 +139,10 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
     }
 
     public RFuture<Void> removeAllListenersAsync() {
-        listeners.clear();
-        return removeSubscriber();
+        return lock.execute(() -> {
+            listeners.clear();
+            return removeSubscriber();
+        });
     }
 
     @Override
@@ -144,69 +172,99 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
     @Override
     public <M> RFuture<String> addListenerAsync(Class<M> type, MessageListener<M> listener) {
         String id = getServiceManager().generateId();
-        listeners.put(id, new Entry(type, listener));
-
-        if (!subscribed.compareAndSet(false, true)) {
-            return new CompletableFutureWrapper<>(id);
-        }
-
-        RFuture<Void> addFuture = commandExecutor.evalWriteNoRetryAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
-                          "redis.call('zadd', KEYS[2], ARGV[3], ARGV[2]);" +
-                                "redis.call('xgroup', 'create', KEYS[1], ARGV[2], ARGV[1], 'MKSTREAM'); ",
-                Arrays.asList(getRawName(), timeoutName),
-        StreamMessageId.ALL, subscriberId, System.currentTimeMillis() + getServiceManager().getCfg().getReliableTopicWatchdogTimeout());
-
-        CompletionStage<String> f = addFuture.thenApply(r -> {
-            renewExpiration();
-
-            poll(subscriberId);
-            return id;
+        Entry entry = new Entry(type, listener);
+        CompletionStage<Void> ready = lock.execute(() -> {
+            if (subscription == null) {
+                return subscribe(id, entry);
+            }
+            listeners.put(id, entry);
+            return subscription.ready;
         });
 
+        CompletionStage<String> f = ready.whenComplete((r, e) -> {
+            if (e != null) {
+                listeners.remove(id);
+            }
+        }).thenApply(r -> id);
         return new CompletableFutureWrapper<>(f);
     }
 
-    private void poll(String id) {
-        RFuture<Map<StreamMessageId, Map<String, Object>>> f = stream.pendingRangeAsync(id, StreamMessageId.MIN, StreamMessageId.MAX, 100);
-        CompletionStage<Map<StreamMessageId, Map<String, Object>>> ff = f.thenCompose(r -> {
-            if (!subscribed.get()) {
-                return CompletableFuture.completedFuture(r);
+    private CompletionStage<Void> subscribe(String listenerId, Entry entry) {
+        Subscription sub = new Subscription();
+        RFuture<Void> addFuture = commandExecutor.evalWriteNoRetryAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
+                "redis.call('zadd', KEYS[2], ARGV[3], ARGV[2]); "
+                + "local result = redis.pcall('xgroup', 'create', KEYS[1], ARGV[2], ARGV[1], 'MKSTREAM'); "
+                + "if result.err then "
+                    + "redis.call('zrem', KEYS[2], ARGV[2]); "
+                    + "return result; "
+                + "end;",
+                Arrays.asList(getRawName(), timeoutName),
+                StreamMessageId.ALL, sub.id, System.currentTimeMillis() + getServiceManager().getCfg().getReliableTopicWatchdogTimeout());
+
+        listeners.put(listenerId, entry);
+        subscription = sub;
+        sub.ready = addFuture.thenRun(() -> {
+            if (sub.isActive()) {
+                renewExpiration(sub, getServiceManager().getCfg().getReliableTopicWatchdogTimeout() / 3);
+                poll(sub);
+            }
+        }).whenComplete((r, e) -> {
+            if (e == null) {
+                return;
             }
 
-            if (r.isEmpty()) {
-                readFuture = stream.readGroupAsync(id, "consumer",
-                                        StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(0)));
-                return readFuture;
+            sub.stop();
+            if (!addFuture.toCompletableFuture().isCompletedExceptionally()) {
+                destroyGroup(sub.id).whenComplete((v, error) -> {
+                    if (error != null && !getServiceManager().isShuttingDown(error)) {
+                        log.error("Unable to remove subscriber {}", sub.id, error);
+                    }
+                });
+            }
+        });
+        return sub.ready;
+    }
+
+    private void poll(Subscription sub) {
+        if (!sub.isActive() || getServiceManager().isShuttingDown()) {
+            return;
+        }
+
+        String id = sub.id;
+        RFuture<Map<StreamMessageId, Map<String, Object>>> f = stream.pendingRangeAsync(id, StreamMessageId.MIN, StreamMessageId.MAX, 100);
+        CompletionStage<Map<StreamMessageId, Map<String, Object>>> ff = f.thenCompose(r -> {
+            if (r.isEmpty() && sub.isActive()) {
+                RFuture<Map<StreamMessageId, Map<String, Object>>> read = stream.readGroupAsync(id, "consumer",
+                        StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(0)));
+                sub.readFuture = read;
+                if (!sub.isActive()) {
+                    read.cancel(false);
+                }
+                return read;
             }
             return CompletableFuture.completedFuture(r);
         });
 
         ff.whenComplete((res, ex) -> {
+            if (!sub.isActive()) {
+                return;
+            }
             if (ex != null) {
                 if (getServiceManager().isShuttingDown(ex)) {
                     return;
                 }
 
-                if (ex.getCause() != null
-                        && ex.getCause().getMessage().contains("NOGROUP")) {
-                    if (!subscribed.get()) {
-                        // group has been destroyed by removeListener() call
-                        return;
-                    }
-
-                    checkGroupAsync(id, ex.getCause());
+                Throwable cause = ex.getCause();
+                if (cause == null) {
+                    cause = ex;
+                }
+                if (cause.getMessage() != null && cause.getMessage().contains("NOGROUP")) {
+                    checkGroupAsync(sub, cause);
                     return;
                 }
 
-                log.error("Unable to poll a new element. Subscriber id: {}", id, ex.getCause());
-
-                getServiceManager().newTimeout(task -> {
-                    if (getServiceManager().isShuttingDown()) {
-                        return;
-                    }
-
-                    poll(id);
-                }, 1, TimeUnit.SECONDS);
+                log.error("Unable to poll a new element. Subscriber id: {}", id, cause);
+                schedulePoll(sub);
                 return;
             }
 
@@ -216,7 +274,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                     for (Map.Entry<StreamMessageId, Map<String, Object>> entry : res.entrySet()) {
                         Object m = entry.getValue().get("m");
                         listeners.values().forEach(e -> {
-                            if (e.getType().isInstance(m)) {
+                            if (sub.isActive() && e.getType().isInstance(m)) {
                                 ((MessageListener<Object>) e.getListener()).onMessage(getRawName(), m);
                                 stream.ack(id, entry.getKey());
                             }
@@ -226,20 +284,16 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
             }
 
             done.whenComplete((r, listenerException) -> {
+                if (!sub.isActive()) {
+                    return;
+                }
                 if (listenerException != null) {
                     if (getServiceManager().isShuttingDown(listenerException)) {
                         return;
                     }
 
                     log.error("Unable to process a message. Subscriber id: {}", id, listenerException);
-
-                    getServiceManager().newTimeout(task -> {
-                        if (getServiceManager().isShuttingDown()) {
-                            return;
-                        }
-
-                        poll(id);
-                    }, 1, TimeUnit.SECONDS);
+                    schedulePoll(sub);
                     return;
                 }
 
@@ -253,8 +307,12 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                                 + "local r = redis.call('zscore', KEYS[2], ARGV[1]); "
 
                                 + "local score = 92233720368547758;"
-                                + "local groups = redis.call('xinfo', 'groups', KEYS[1]); " +
-                                  "for i, v in ipairs(groups) do "
+                                + "local groups = redis.call('xinfo', 'groups', KEYS[1]); "
+                                + "if #groups == 0 then "
+                                    + "redis.call('zrem', KEYS[2], ARGV[1]); "
+                                    + "return 0; "
+                                + "end; "
+                                + "for i, v in ipairs(groups) do "
                                      + "local id1, id2 = string.match(v[8], '(.*)%-(.*)'); "
                                      + "score = math.min(tonumber(id1), score); "
                                 + "end; " +
@@ -265,80 +323,67 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                                     + "redis.call('xtrim', KEYS[1], 'maxlen', 0); "
                                 + "else "
                                     + "redis.call('xtrim', KEYS[1], 'maxlen', #range); "
-                                + "end;"
-                                + "return r ~= false; ",
+                                + "end; "
+                                + "if r == false then "
+                                    + "redis.call('xgroup', 'destroy', KEYS[1], ARGV[1]); "
+                                    + "return 0; "
+                                + "end; "
+                                + "return 1;",
                         Arrays.asList(getRawName(), timeoutName),
                         id, time);
 
-                updateFuture.whenComplete((re, exc) -> {
+                updateFuture.whenComplete((registered, exc) -> {
+                    if (!sub.isActive() || getServiceManager().isShuttingDown(exc)) {
+                        return;
+                    }
                     if (exc != null) {
-                        if (getServiceManager().isShuttingDown(exc)) {
-                            return;
-                        }
                         log.error("Unable to update subscriber status", exc);
-                        schedulePoll(id);
-                        return;
+                        schedulePoll(sub);
+                    } else if (registered) {
+                        poll(sub);
+                    } else {
+                        registrationLost(sub);
                     }
-
-                    if (!re || !subscribed.get()) {
-                        return;
-                    }
-
-                    poll(id);
                 });
             });
-
         });
     }
 
-    private void checkGroupAsync(String id, Throwable cause) {
-        RFuture<Long> future = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_LONG,
-                "if redis.call('exists', KEYS[1]) == 0 then return -1; end; "
+    private void checkGroupAsync(Subscription sub, Throwable cause) {
+        RFuture<Boolean> future = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
+                "if redis.call('exists', KEYS[1]) == 1 then "
                     + "local groups = redis.call('xinfo', 'groups', KEYS[1]); "
                     + "for i, v in ipairs(groups) do "
                         + "if v[2] == ARGV[1] then return 1; end; "
                     + "end; "
-                    + "return 0;",
-                Arrays.asList(getRawName()), id);
-        future.whenComplete((res, exc) -> {
+                + "end; "
+                + "redis.call('zrem', KEYS[2], ARGV[1]); "
+                + "return 0;",
+                Arrays.asList(getRawName(), timeoutName), sub.id);
+        future.whenComplete((exists, exc) -> {
+            if (!sub.isActive() || getServiceManager().isShuttingDown(exc)) {
+                return;
+            }
             if (exc != null) {
-                if (getServiceManager().isShuttingDown(exc)) {
-                    return;
-                }
-
-                log.error("Unable to check consumer group state. Subscriber id: {}", id, exc);
-
-                schedulePoll(id);
+                log.error("Unable to check consumer group state. Subscriber id: {}", sub.id, exc);
+            } else if (exists) {
+                log.error("Unable to poll a new element. Subscriber id: {}", sub.id, cause);
+            } else {
+                registrationLost(sub);
                 return;
             }
-
-            if (res != null && res == 1) {
-                // group still exists on the master, NOGROUP was received
-                // due to reading from an outdated replica
-                log.error("Unable to poll a new element. Subscriber id: {}", id, cause);
-
-                schedulePoll(id);
-                return;
-            }
-
-            log.error("Consumer group of subscriber {} has been removed", id, cause);
-
-            removeSubscriber().whenComplete((r, e) -> {
-                if (e != null && !getServiceManager().isShuttingDown(e)) {
-                    log.error("Unable to remove subscriber {}", id, e);
-                }
-            });
+            schedulePoll(sub);
         });
     }
 
-    private void schedulePoll(String id) {
-        getServiceManager().newTimeout(task -> {
-            if (getServiceManager().isShuttingDown() || !subscribed.get()) {
-                return;
-            }
+    private void registrationLost(Subscription sub) {
+        if (sub.stop()) {
+            log.error("Reliable topic {} lost subscription {}", getRawName(), sub.id);
+        }
+    }
 
-            poll(id);
-        }, 1, TimeUnit.SECONDS);
+    private void schedulePoll(Subscription sub) {
+        getServiceManager().newTimeout(task -> poll(sub), 1, TimeUnit.SECONDS);
     }
 
     @Override
@@ -376,35 +421,32 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
 
     @Override
     public RFuture<Void> removeListenerAsync(String... listenerIds) {
-        listeners.keySet().removeAll(Arrays.asList(listenerIds));
-
-        if (listeners.isEmpty()) {
-            return removeSubscriber();
-        }
-        return CompletableFutureWrapper.completedNull();
+        return lock.execute(() -> {
+            listeners.keySet().removeAll(Arrays.asList(listenerIds));
+            if (listeners.isEmpty()) {
+                return removeSubscriber();
+            }
+            return CompletableFutureWrapper.completedNull();
+        });
     }
 
     private RFuture<Void> removeSubscriber() {
-        if (!subscribed.compareAndSet(true, false)) {
+        Subscription sub = subscription;
+        if (sub == null) {
             return CompletableFutureWrapper.completedNull();
         }
 
-        RFuture<Map<StreamMessageId, Map<String, Object>>> rf = readFuture;
-        if (rf != null) {
-            rf.cancel(false);
-        }
-        Timeout tt = timeoutTask;
-        if (tt != null) {
-            tt.cancel();
-        }
+        sub.stop();
+        return new CompletableFutureWrapper<>(sub.ready.thenCompose(r -> destroyGroup(sub.id)));
+    }
 
+    private RFuture<Void> destroyGroup(String id) {
         return commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
                 "if redis.call('exists', KEYS[1]) == 1 then "
-                      + "redis.call('xgroup', 'destroy', KEYS[1], ARGV[1]); "
+                    + "redis.call('xgroup', 'destroy', KEYS[1], ARGV[1]); "
                 + "end; "
                 + "redis.call('zrem', KEYS[2], ARGV[1]); ",
-                Arrays.asList(getRawName(), timeoutName),
-                subscriberId);
+                Arrays.asList(getRawName(), timeoutName), id);
     }
 
     @Override
@@ -420,39 +462,41 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                 Arrays.asList(getRawName()));
     }
 
-    private void renewExpiration() {
-        timeoutTask = getServiceManager().newTimeout(t -> {
-            if (!subscribed.get() || getServiceManager().isShuttingDown()) {
+    private void renewExpiration(Subscription sub, long delay) {
+        sub.timeoutTask = getServiceManager().newTimeout(t -> {
+            if (!sub.isActive() || getServiceManager().isShuttingDown()) {
                 return;
             }
 
             RFuture<Boolean> future = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
-                  "if redis.call('zscore', KEYS[1], ARGV[2]) == false then "
-                         + "return 0; "
-                      + "end; "
-                      + "redis.call('zadd', KEYS[1], ARGV[1], ARGV[2]); "
-                      + "return 1; ",
-                Arrays.asList(timeoutName),
-                System.currentTimeMillis() + getServiceManager().getCfg().getReliableTopicWatchdogTimeout(), subscriberId);
-            future.whenComplete((res, e) -> {
-                if (e != null) {
-                    log.error("Can't update reliable topic {} expiration time", getRawName(), e);
-                    getServiceManager().newTimeout(task -> {
-                        if (getServiceManager().isShuttingDown()) {
-                            return;
-                        }
-                        renewExpiration();
-                    }, 1, TimeUnit.SECONDS);
+                    "if redis.call('zscore', KEYS[2], ARGV[1]) == false then "
+                        + "if redis.call('exists', KEYS[1]) == 1 then "
+                            + "redis.call('xgroup', 'destroy', KEYS[1], ARGV[1]); "
+                        + "end; "
+                        + "return 0; "
+                    + "end; "
+                    + "redis.call('zadd', KEYS[2], ARGV[2], ARGV[1]); "
+                    + "return 1;",
+                    Arrays.asList(getRawName(), timeoutName),
+                    sub.id, System.currentTimeMillis() + getServiceManager().getCfg().getReliableTopicWatchdogTimeout());
+            future.whenComplete((registered, e) -> {
+                if (!sub.isActive() || getServiceManager().isShuttingDown(e)) {
                     return;
                 }
-
-                if (res) {
-                    // reschedule itself
-                    renewExpiration();
+                long interval = getServiceManager().getCfg().getReliableTopicWatchdogTimeout() / 3;
+                if (e != null) {
+                    log.error("Can't update reliable topic {} expiration time", getRawName(), e);
+                    interval = Math.min(1000, interval);
+                } else if (!registered) {
+                    registrationLost(sub);
+                    return;
                 }
+                renewExpiration(sub, interval);
             });
-        }, getServiceManager().getCfg().getReliableTopicWatchdogTimeout() / 3, TimeUnit.MILLISECONDS);
+        }, delay, TimeUnit.MILLISECONDS);
+        if (!sub.isActive()) {
+            sub.timeoutTask.cancel();
+        }
     }
-
 
 }
