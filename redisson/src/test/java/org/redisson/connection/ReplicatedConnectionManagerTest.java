@@ -121,6 +121,34 @@ public class ReplicatedConnectionManagerTest {
                         .hasCauseInstanceOf(TimeoutException.class));
     }
 
+    @Test
+    public void testRemovesAllFailedSlavesWithSameAddress() {
+        manager = createManager();
+        MasterSlaveEntry entry = new MasterSlaveEntry(manager, manager.config);
+        entry.masterEntry = createEntry(manager, "master.example", NodeType.MASTER, "127.0.0.2");
+        ClientConnectionsEntry first = createEntry(manager, "first.example", NodeType.SLAVE, "127.0.0.1");
+        ClientConnectionsEntry second = createEntry(manager, "second.example", NodeType.SLAVE, "127.0.0.1");
+        entry.client2Entry.put(first.getClient(), first);
+        entry.client2Entry.put(second.getClient(), second);
+        Reflect.on(manager).set("masterSlaveEntry", entry);
+
+        Assertions.assertThat(first.getClient().getAddr()).isEqualTo(second.getClient().getAddr());
+
+        Reflect.on(manager).call("checkFailedSlaves", Collections.emptySet());
+
+        Assertions.assertThat(first.isFreezed()).isTrue();
+        Assertions.assertThat(second.isFreezed()).isTrue();
+    }
+
+    private ClientConnectionsEntry createEntry(ReplicatedConnectionManager manager, String hostname, NodeType nodeType,
+                                                String ip) {
+        RedisURI uri = new RedisURI("redis://" + hostname + ":6379");
+        RedisClientConfig clientConfig = new RedisClientConfig();
+        clientConfig.setAddress(new InetSocketAddress(ip, 6379), uri);
+        RedisClient client = RedisClient.create(clientConfig);
+        return new ClientConnectionsEntry(client, 0, 1, manager, nodeType, manager.config);
+    }
+
     private ReplicatedConnectionManager createManager() {
         Config config = new Config();
         ReplicatedServersConfig serversConfig = new ReplicatedServersConfig();
