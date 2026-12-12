@@ -2,19 +2,32 @@ package org.redisson;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.redisson.api.RFuture;
 import org.redisson.api.RReliableTopic;
+import org.redisson.api.RScoredSortedSet;
+import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
-import org.redisson.api.listener.MessageListener;
+import org.redisson.api.stream.StreamGroup;
+import org.redisson.client.RedisException;
+import org.redisson.client.codec.Codec;
+import org.redisson.client.codec.StringCodec;
+import org.redisson.client.protocol.RedisCommand;
+import org.redisson.command.CommandAsyncService;
 import org.redisson.config.Config;
+import org.redisson.misc.CompletableFutureWrapper;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  *
@@ -149,7 +162,7 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
     }
 
     @Test
-    public void testReattach() throws InterruptedException {
+    public void testReattach() {
         RReliableTopic rt = redisson.getReliableTopic("test2");
         AtomicInteger i = new AtomicInteger();
         String id = rt.addListener(String.class, (ch, m) -> {
@@ -157,8 +170,10 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
         });
 
         rt.publish("1");
-        Thread.sleep(5);
-        assertThat(i).hasValue(1);
+        Awaitility.waitAtMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            assertThat(i).hasValue(1);
+            assertThat(rt.size()).isZero();
+        });
         rt.removeListener(id);
 
         assertThat(rt.publish("2")).isEqualTo(0);
@@ -168,12 +183,11 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
         });
 
         assertThat(rt.publish("3")).isEqualTo(1);
-        Thread.sleep(50);
-        assertThat(i).hasValue(3);
+        Awaitility.waitAtMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(i).hasValue(3));
     }
 
     @Test
-    public void testListener() throws InterruptedException {
+    public void testListener() {
         RReliableTopic rt = redisson.getReliableTopic("test2");
         AtomicInteger i = new AtomicInteger();
         String id = rt.addListener(String.class, (ch, m) -> {
@@ -181,8 +195,7 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
         });
 
         rt.publish("1");
-        Thread.sleep(5);
-        assertThat(i).hasValue(1);
+        Awaitility.waitAtMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(i).hasValue(1));
         rt.removeListener(id);
 
         assertThat(rt.publish("2")).isEqualTo(0);
@@ -212,6 +225,187 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
         assertThat(attempts).hasValue(3);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testGroupRemovalWhileSubscribed(boolean deleteStream) {
+        RReliableTopic topic = redisson.getReliableTopic("removed");
+        Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+        topic.addListener(Integer.class, (channel, msg) -> messages.add(msg));
+        RStream<String, Integer> stream = redisson.getStream(topic.getName());
+        RScoredSortedSet<String> timeout = redisson.getScoredSortedSet("{removed}:timeout", StringCodec.INSTANCE);
+        String group = stream.listGroups().get(0).getName();
+        assertThat(timeout.readAll()).containsExactly(group);
+
+        if (deleteStream) {
+            stream.delete();
+        } else {
+            stream.removeGroup(group);
+        }
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).until(timeout::isEmpty);
+
+        assertThat(topic.publish(1)).isZero();
+        topic.addListener(String.class, (channel, msg) -> { });
+        assertThat(topic.publish(2)).isOne();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(messages).containsExactly(1, 2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"failed", "{failed}:timeout"})
+    public void testFailedRegistrationCanBeRetried(String key) {
+        RReliableTopic topic = redisson.getReliableTopic("failed");
+        redisson.getBucket(key).set("wrong type");
+        assertThatThrownBy(() -> topic.addListener(Integer.class, (channel, msg) -> { }))
+                .isInstanceOf(RedisException.class).hasMessageContaining("WRONGTYPE");
+        redisson.getKeys().delete(key);
+        assertThat(topic.countListeners()).isZero();
+        assertThat(redisson.getKeys().countExists("{failed}:timeout")).isZero();
+
+        Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+        topic.addListener(Integer.class, (channel, msg) -> messages.add(msg));
+        assertThat(topic.publish(1)).isOne();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(messages).containsExactly(1));
+    }
+
+    @Test
+    public void testMissingRegistrationAfterMessage() {
+        RReliableTopic topic = redisson.getReliableTopic("unregistered");
+        Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+        topic.addListener(Integer.class, (channel, msg) -> messages.add(msg));
+        RScoredSortedSet<String> timeout = redisson.getScoredSortedSet("{unregistered}:timeout", StringCodec.INSTANCE);
+        assertThat(timeout.delete()).isTrue();
+
+        assertThat(topic.publish(1)).isOne();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(topic.countSubscribers()).isZero());
+
+        topic.addListener(String.class, (channel, msg) -> { });
+        assertThat(topic.publish(2)).isOne();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(messages).containsExactly(1, 2));
+    }
+
+    @Test
+    public void testMissingRegistrationWhileIdle() {
+        Config config = createConfig().setReliableTopicWatchdogTimeout(1500);
+        RedissonClient client = Redisson.create(config);
+        try {
+            RReliableTopic topic = client.getReliableTopic("idle");
+            topic.addListener(Integer.class, (channel, msg) -> { });
+            RScoredSortedSet<String> timeout = client.getScoredSortedSet("{idle}:timeout", StringCodec.INSTANCE);
+            String group = timeout.first();
+            RReliableTopic other = redisson.getReliableTopic(topic.getName());
+            other.addListener(Integer.class, (channel, msg) -> { });
+            String survivor = timeout.last();
+
+            assertThat(timeout.remove(group)).isTrue();
+            RStream<String, Integer> stream = redisson.getStream(topic.getName());
+            Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertThat(stream.listGroups()).extracting(StreamGroup::getName).containsExactly(survivor));
+            assertThat(timeout.readAll()).containsExactly(survivor);
+
+            Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+            topic.addListener(Integer.class, (channel, msg) -> messages.add(msg));
+            assertThat(topic.publish(1)).isEqualTo(2);
+            Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(messages).containsExactly(1));
+            other.removeAllListeners();
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    @Test
+    public void testNoGroupWithExistingGroupOnMaster() {
+        AtomicInteger reads = new AtomicInteger();
+        CommandAsyncService executor = new CommandAsyncService(((Redisson) redisson).getCommandExecutor(), false) {
+            @Override
+            public <T, R> RFuture<R> evalReadAsync(String key, Codec codec, RedisCommand<T> command,
+                                                   String script, List<Object> keys, Object... params) {
+                if (reads.getAndIncrement() == 0) {
+                    return new CompletableFutureWrapper<>(new RedisException("NOGROUP No such consumer group"));
+                }
+                return super.evalReadAsync(key, codec, command, script, keys, params);
+            }
+        };
+        RReliableTopic topic = new RedissonReliableTopic(executor, "delayed");
+        Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+        topic.addListener(Integer.class, (channel, msg) -> messages.add(msg));
+        RStream<String, Integer> stream = redisson.getStream(topic.getName());
+        String group = stream.listGroups().get(0).getName();
+
+        assertThat(topic.publish(1)).isOne();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(messages).containsExactly(1));
+        assertThat(reads.get()).isGreaterThan(1);
+        assertThat(stream.listGroups()).extracting(StreamGroup::getName).containsExactly(group);
+    }
+
+    @Test
+    public void testListenerRetryCannotRedeliverToNewSubscription() throws InterruptedException {
+        RReliableTopic topic = redisson.getReliableTopic("reattach");
+        CountDownLatch first = new CountDownLatch(1);
+        CompletableFuture<Void> fail = new CompletableFuture<>();
+        topic.addListener(Integer.class, (channel, msg) -> {
+            first.countDown();
+            fail.join();
+            throw new IllegalStateException("old listener");
+        });
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        try {
+            topic.publish(1);
+            assertThat(first.await(5, TimeUnit.SECONDS)).isTrue();
+            topic.removeAllListeners();
+            Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+            topic.addListener(Integer.class, (channel, msg) -> {
+                messages.add(msg);
+                release.join();
+            });
+            Awaitility.waitAtMost(Duration.ofSeconds(5)).until(() -> messages.contains(1));
+            fail.complete(null);
+            Awaitility.await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(3))
+                    .untilAsserted(() -> assertThat(messages).containsExactly(1));
+        } finally {
+            fail.complete(null);
+            release.complete(null);
+        }
+    }
+
+    @Test
+    public void testTransientUpdateFailureDoesNotStopPolling() {
+        RReliableTopic topic = redisson.getReliableTopic("update");
+        Queue<Integer> messages = new ConcurrentLinkedQueue<>();
+        topic.addListener(Integer.class, (channel, msg) -> messages.add(msg));
+        failSubscriberWrite("{update}:timeout", () -> assertThat(topic.publish(1)).isOne());
+
+        assertThat(topic.publish(2)).isOne();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(messages).containsExactly(1, 2));
+    }
+
+    @Test
+    public void testRenewalFailureDoesNotStopWatchdog() {
+        Config config = createConfig().setReliableTopicWatchdogTimeout(3000);
+        RedissonClient client = Redisson.create(config);
+        try {
+            RReliableTopic topic = client.getReliableTopic("renewal");
+            topic.addListener(Integer.class, (channel, msg) -> { });
+            RScoredSortedSet<String> timeout = client.getScoredSortedSet("{renewal}:timeout", StringCodec.INSTANCE);
+            String member = timeout.first();
+            double score = timeout.getScore(member);
+
+            failSubscriberWrite(timeout.getName(), () -> { });
+            Awaitility.waitAtMost(Duration.ofSeconds(5)).until(() -> timeout.getScore(member) > score);
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    private void failSubscriberWrite(String key, Runnable action) {
+        RScoredSortedSet<String> timeout = redisson.getScoredSortedSet(key, StringCodec.INSTANCE);
+        assertThat(timeout.copy("backup")).isTrue();
+        execute(CONTAINER, "redis-cli", "config", "resetstat");
+        redisson.getBucket(key).set("wrong type");
+        action.run();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).until(() ->
+                execute(CONTAINER, "redis-cli", "info", "errorstats").contains("errorstat_WRONGTYPE"));
+        redisson.getKeys().rename("backup", key);
+    }
+
     @Test
     public void test() throws InterruptedException {
         RReliableTopic rt = redisson.getReliableTopic("test3");
@@ -236,8 +430,7 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
 
         assertThat(rt.publish("m2")).isEqualTo(2);
         assertThat(twoMessages.await(1, TimeUnit.SECONDS)).isTrue();
-        Thread.sleep(5);
-        assertThat(rt.size()).isEqualTo(0);
+        Awaitility.waitAtMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(rt.size()).isZero());
     }
 
 }
