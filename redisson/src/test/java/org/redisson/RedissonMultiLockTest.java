@@ -7,6 +7,7 @@ import org.redisson.config.Config;
 import org.testcontainers.containers.GenericContainer;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -37,6 +38,30 @@ public class RedissonMultiLockTest extends RedisDockerTest {
         }
         assertThat(lock.isHeldByCurrentThread()).isFalse();
         assertThat(lock.isHeldByThread(Thread.currentThread().threadId())).isFalse();
+    }
+
+    @Test
+    public void testLockLeaseTimeAfterRetry() throws InterruptedException {
+        RLock lock1 = redisson.getLock("lock1");
+        RLock lock2 = redisson.getLock("lock2");
+
+        CountDownLatch locked = new CountDownLatch(1);
+        Thread t = new Thread(() -> {
+            lock1.lock(3, TimeUnit.SECONDS);
+            locked.countDown();
+        });
+        t.start();
+        locked.await();
+
+        // lock1 is held for 3 seconds, so the first attempt fails and the lock is taken on a retry
+        RLock lock = redisson.getMultiLock(lock1, lock2);
+        lock.lock(2, TimeUnit.SECONDS);
+        try {
+            assertThat(lock1.remainTimeToLive()).isBetween(1L, 2000L);
+            assertThat(lock2.remainTimeToLive()).isBetween(1L, 2000L);
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Test

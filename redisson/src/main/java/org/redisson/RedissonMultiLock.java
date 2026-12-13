@@ -259,11 +259,12 @@ public class RedissonMultiLock implements RLock {
                 }
             }
 
+            long leaseTimeInMillis = leaseTime;
             if (leaseTime > 0) {
-                leaseTime = unit.toMillis(leaseTime);
+                leaseTimeInMillis = unit.toMillis(leaseTime);
             }
 
-            if (tryLock(waitTime, leaseTime, TimeUnit.MILLISECONDS)) {
+            if (tryLock(waitTime, leaseTimeInMillis, TimeUnit.MILLISECONDS)) {
                 return;
             }
         }
