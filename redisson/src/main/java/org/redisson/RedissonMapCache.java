@@ -1115,6 +1115,8 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                             + "end; "
                         + "end; "
 
+                        + "redis.call('zrem', KEYS[2], ARGV[2]); "
+                        + "redis.call('zrem', KEYS[3], ARGV[2]); "
                         + "local value = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
                         + "redis.call('hset', KEYS[1], ARGV[2], value); "
 
@@ -1264,6 +1266,9 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                 + "redis.call(ARGV[4], KEYS[5], msg); "
                             + "end;"
                         + "else "
+                            + "t = 0; "
+                            + "redis.call('zrem', KEYS[2], ARGV[2]); "
+                            + "redis.call('zrem', KEYS[3], ARGV[2]); "
                             + "newValue = ARGV[3]; "
                             + "if hasListeners ~= false then "
                                 + "local msg = struct.pack('Lc0Lc0', string.len(ARGV[2]), ARGV[2], string.len(ARGV[3]), ARGV[3]); "
@@ -3059,6 +3064,10 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "    end;" +
                         "end;" +
                         "" +
+                        "if exists == false then" +
+                        "    redis.call('zrem', KEYS[2], key);" +
+                        "    redis.call('zrem', KEYS[3], key);" +
+                        "end;" +
                         "local newvalue = struct.pack('dLc0', 0, string.len(value), value);" +
                         "redis.call('hset', KEYS[1], key, newvalue);" +
 

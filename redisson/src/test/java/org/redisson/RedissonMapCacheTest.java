@@ -1314,6 +1314,90 @@ public class RedissonMapCacheTest extends BaseMapTest {
     }
 
     @Test
+    public void testPutIfAbsentAfterExpiration() throws InterruptedException {
+        Config config = createConfig();
+        config.setMaxCleanUpDelay(2);
+        config.setMinCleanUpDelay(2);
+        RedissonClient redisson = Redisson.create(config);
+
+        RMapCache<Integer, Integer> map = redisson.getMapCache("testPutIfAbsentAfterExpiration");
+        map.put(1, 1, 1, TimeUnit.SECONDS);
+        map.put(2, 1, 0, TimeUnit.SECONDS, 1, TimeUnit.SECONDS);
+
+        Thread.sleep(1100);
+
+        assertThat(map.putIfAbsent(1, 2)).isNull();
+        assertThat(map.get(1)).isEqualTo(2);
+        assertThat(map.putIfAbsent(2, 2)).isNull();
+        assertThat(map.get(2)).isEqualTo(2);
+
+        // wait for eviction task
+        Thread.sleep(2000);
+
+        assertThat(map.get(1)).isEqualTo(2);
+        assertThat(map.get(2)).isEqualTo(2);
+
+        redisson.shutdown();
+    }
+
+    @Test
+    public void testPutAllAfterExpiration() throws InterruptedException {
+        Config config = createConfig();
+        config.setMaxCleanUpDelay(2);
+        config.setMinCleanUpDelay(2);
+        RedissonClient redisson = Redisson.create(config);
+
+        RMapCache<Integer, Integer> map = redisson.getMapCache("testPutAllAfterExpiration");
+        map.put(1, 1, 1, TimeUnit.SECONDS);
+        map.put(2, 1, 0, TimeUnit.SECONDS, 1, TimeUnit.SECONDS);
+
+        Thread.sleep(1100);
+
+        Map<Integer, Integer> values = new HashMap<>();
+        values.put(1, 2);
+        values.put(2, 2);
+        map.putAll(values);
+        assertThat(map.get(1)).isEqualTo(2);
+        assertThat(map.get(2)).isEqualTo(2);
+
+        // wait for eviction task
+        Thread.sleep(2000);
+
+        assertThat(map.get(1)).isEqualTo(2);
+        assertThat(map.get(2)).isEqualTo(2);
+
+        redisson.shutdown();
+    }
+
+    @Test
+    public void testAddAndGetAfterExpiration() throws InterruptedException {
+        Config config = createConfig();
+        config.setMaxCleanUpDelay(2);
+        config.setMinCleanUpDelay(2);
+        RedissonClient redisson = Redisson.create(config);
+
+        RMapCache<String, Long> map = redisson.getMapCache("testAddAndGetAfterExpiration", LongCodec.INSTANCE);
+        map.put("1", 5L, 1, TimeUnit.SECONDS);
+        map.put("2", 5L, 0, TimeUnit.SECONDS, 1, TimeUnit.SECONDS);
+
+        Thread.sleep(1100);
+
+        assertThat(map.addAndGet("1", 1L)).isEqualTo(1L);
+        assertThat(map.get("1")).isEqualTo(1L);
+        assertThat(map.addAndGet("2", 1L)).isEqualTo(1L);
+        assertThat(map.get("2")).isEqualTo(1L);
+        assertThat(map.replace("2", 2L)).isEqualTo(1L);
+
+        // wait for eviction task
+        Thread.sleep(2000);
+
+        assertThat(map.get("1")).isEqualTo(1L);
+        assertThat(map.get("2")).isEqualTo(2L);
+
+        redisson.shutdown();
+    }
+
+    @Test
     public void testRemovedListener() {
         RMapCache<Integer, Integer> map = redisson.getMapCache("simple");
 
