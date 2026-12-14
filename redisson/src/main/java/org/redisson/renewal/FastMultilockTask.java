@@ -21,6 +21,7 @@ import org.redisson.command.CommandAsyncExecutor;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
@@ -36,7 +37,7 @@ public class FastMultilockTask extends LockTask {
     }
 
     @Override
-    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize, AtomicBoolean replicasLag) {
         while (iter.hasNext()) {
             String name = iter.next();
 
@@ -74,7 +75,7 @@ public class FastMultilockTask extends LockTask {
                 }
                 int to = Math.min(from + holdsPerScript, threadIds.size());
                 return renewHolds(name, threadIds.subList(from, to), lockNames.subList(from, to),
-                                    fields.subList(from, to), registrationIds.subList(from, to));
+                                    fields.subList(from, to), registrationIds.subList(from, to), replicasLag);
             });
         }
 
@@ -82,7 +83,8 @@ public class FastMultilockTask extends LockTask {
     }
 
     private CompletionStage<Void> renewHolds(String name, List<Long> threadIds, List<String> lockNames,
-                                             List<Collection<String>> fields, List<List<Long>> registrationIds) {
+                                             List<Collection<String>> fields, List<List<Long>> registrationIds,
+                                             AtomicBoolean replicasLag) {
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
         args.add(System.currentTimeMillis());
@@ -92,7 +94,7 @@ public class FastMultilockTask extends LockTask {
             args.addAll(fields.get(i));
         }
 
-        CompletionStage<List<Long>> f = executor.syncedEval(name, LongCodec.INSTANCE, RedisCommands.EVAL_LONG_LIST,
+        CompletionStage<List<Long>> f = eval(replicasLag, name, LongCodec.INSTANCE, RedisCommands.EVAL_LONG_LIST,
                     "local leaseTime = tonumber(ARGV[1]);" +
                     "local currentTime = tonumber(ARGV[2]);" +
                     "local newExpireTime = leaseTime + currentTime;" +

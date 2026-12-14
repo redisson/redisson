@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 /**
@@ -46,7 +47,7 @@ public class FairLockWaiterTask extends RenewalTask {
     }
 
     @Override
-    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize, AtomicBoolean replicasLag) {
         List<Object> args = new ArrayList<>();
 
         long deadline = System.currentTimeMillis() + internalLockLeaseTime;
@@ -88,7 +89,7 @@ public class FairLockWaiterTask extends RenewalTask {
 
         String firstName = keyPairs.get(0).toString();
 
-        return executor.syncedEval(firstName, LongCodec.INSTANCE, RedisCommands.EVAL_VOID,
+        return eval(replicasLag, firstName, LongCodec.INSTANCE, RedisCommands.EVAL_VOID,
                         "local argIdx = 3 " +
                         "for i = 1, #KEYS, 2 do " +
                             "local count = tonumber(ARGV[argIdx]); " +

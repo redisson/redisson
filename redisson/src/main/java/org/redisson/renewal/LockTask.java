@@ -22,6 +22,7 @@ import org.redisson.command.CommandAsyncExecutor;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 /**
@@ -37,7 +38,7 @@ public class LockTask extends RenewalTask {
     }
 
     @Override
-    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize, AtomicBoolean replicasLag) {
         Map<String, Long> name2threadId = new HashMap<>(chunkSize);
         Map<String, List<Long>> name2registration = new HashMap<>(chunkSize);
         List<Object> args = new ArrayList<>(chunkSize + 1);
@@ -78,7 +79,7 @@ public class LockTask extends RenewalTask {
 
         String firstName = keys.get(0);
 
-        CompletionStage<List<String>> f = executor.syncedEval(firstName, LongCodec.INSTANCE,
+        CompletionStage<List<String>> f = eval(replicasLag, firstName, LongCodec.INSTANCE,
                 new RedisCommand<>("EVAL", new ContainsDecoder<>(keys)),
                   "local result = {} " +
                         "for i = 1, #KEYS, 1 do " +

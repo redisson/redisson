@@ -17,13 +17,17 @@ package org.redisson.renewal;
 
 import io.netty.util.Timeout;
 import io.netty.util.TimerTask;
+import org.redisson.client.codec.Codec;
+import org.redisson.client.protocol.RedisCommand;
 import org.redisson.command.CommandAsyncExecutor;
+import org.redisson.command.NoSyncedSlavesException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -85,9 +89,10 @@ abstract class RenewalTask implements TimerTask {
             return CompletableFuture.completedFuture(null);
         }
 
+        AtomicBoolean replicasLag = new AtomicBoolean();
         if (!executor.getServiceManager().isClusterSetup()) {
             Iterator<String> names = name2entry.keySet().iterator();
-            return repeat(() -> renewChunk(names, chunkSize));
+            return repeat(() -> renewChunk(names, chunkSize, replicasLag));
         }
 
         // slot by slot: a chunk is one script, and the keys of a script must share a slot
@@ -98,16 +103,48 @@ abstract class RenewalTask implements TimerTask {
             }
 
             Iterator<String> names = slots.next().iterator();
-            return repeat(() -> renewChunk(names, chunkSize));
+            return repeat(() -> renewChunk(names, chunkSize, replicasLag));
         });
     }
 
     /**
      * Renews the next names of the iterator, at most <code>chunkSize</code> of them, with one script.
-     * Names that have nothing to renew are skipped.
+     * Names that have nothing to renew are skipped. The script is sent with
+     * {@link #eval(AtomicBoolean, String, Codec, RedisCommand, String, List, Object...)}.
      *
      */
-    abstract CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize);
+    abstract CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize, AtomicBoolean replicasLag);
+
+    <T> CompletionStage<T> eval(AtomicBoolean replicasLag, String key, Codec codec, RedisCommand<T> command,
+                                String script, List<Object> keys, Object... params) {
+        if (replicasLag.get() || !executor.getServiceManager().getCfg().isCheckLockSyncedSlaves()) {
+            return executor.evalWriteAsync(key, codec, command, script, keys, params);
+        }
+
+        CompletionStage<T> synced = executor.syncedEval(key, codec, command, script, keys, params);
+        CompletionStage<CompletionStage<T>> handled = synced.handle((reply, e) -> {
+            if (e == null) {
+                return CompletableFuture.completedFuture(reply);
+            }
+
+            Throwable cause = e;
+            if (e instanceof CompletionException && e.getCause() != null) {
+                cause = e.getCause();
+            }
+            if (!(cause instanceof NoSyncedSlavesException)) {
+                throw new CompletionException(cause);
+            }
+
+            replicasLag.set(true);
+            log.warn("Renewal of {} ran on the master, but no replica confirmed it within slavesSyncTimeout ({} ms). "
+                    + "The rest of this renewal round doesn't wait for replicas",
+                    keys, executor.getServiceManager().getCfg().getSlavesSyncTimeout());
+
+            // the reply is lost with the exception, so the script is sent again without the wait.
+            return executor.evalWriteAsync(key, codec, command, script, keys, params);
+        });
+        return handled.thenCompose(stage -> stage);
+    }
 
     /**
      * Calls the step again and again until it returns <code>null</code>.
