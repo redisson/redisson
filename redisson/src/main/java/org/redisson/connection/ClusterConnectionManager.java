@@ -114,7 +114,7 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
 
                 if (!skipCommandsDetection) {
                     subscribeService.checkShardingSupport(cfg.getShardedSubscriptionMode(), connection);
-                    subscribeService.checkPatternSupport(connection);
+                    subscribeService.checkPatternSupport(cfg.getPatternSubscriptionMode(), connection);
                     skipCommandsDetection = true;
                 }
 
