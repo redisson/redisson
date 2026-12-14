@@ -29,7 +29,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
 /**
@@ -184,19 +183,25 @@ public class RedissonMultiLock implements RLock {
     
     @Override
     public void lock() {
-        try {
-            lockInterruptibly();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        lock(-1, null);
     }
 
     @Override
     public void lock(long leaseTime, TimeUnit unit) {
+        boolean interrupted = false;
         try {
-            lockInterruptibly(leaseTime, unit);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            while (true) {
+                try {
+                    lockInterruptibly(leaseTime, unit);
+                    return;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
     
@@ -333,6 +338,11 @@ public class RedissonMultiLock implements RLock {
         int failedLocksLimit = failedLocksLimit();
         List<RLock> acquiredLocks = new ArrayList<>(locks.size());
         for (ListIterator<RLock> iterator = locks.listIterator(); iterator.hasNext();) {
+            if (Thread.interrupted()) {
+                unlockInner(acquiredLocks);
+                throw new InterruptedException();
+            }
+
             RLock lock = iterator.next();
             boolean lockAcquired;
             try {
@@ -342,10 +352,19 @@ public class RedissonMultiLock implements RLock {
                     long awaitTime = Math.min(lockWaitTime, remainTime);
                     lockAcquired = lock.tryLock(awaitTime, newLeaseTime, TimeUnit.MILLISECONDS);
                 }
+            } catch (InterruptedException e) {
+                unlockInner(acquiredLocks);
+                throw e;
             } catch (RedisResponseTimeoutException e) {
                 unlockInner(Arrays.asList(lock));
                 lockAcquired = false;
             } catch (Exception e) {
+                if (Thread.interrupted()) {
+                    unlockInner(acquiredLocks);
+                    InterruptedException interrupted = new InterruptedException();
+                    interrupted.initCause(e);
+                    throw interrupted;
+                }
                 lockAcquired = false;
             }
             
@@ -418,7 +437,31 @@ public class RedissonMultiLock implements RLock {
     
     @Override
     public void unlock() {
-        locks.forEach(Lock::unlock);
+        boolean interrupted = false;
+        Exception failure = null;
+        try {
+            for (RLock lock : locks) {
+                if (Thread.interrupted()) {
+                    interrupted = true;
+                }
+                try {
+                    lock.unlock();
+                } catch (Exception e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (failure != null) {
+            throw (RuntimeException) failure;
+        }
     }
 
     @Override
