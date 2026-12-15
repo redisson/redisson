@@ -174,8 +174,15 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
             }
 
             if (r.isEmpty()) {
+                // Use a finite timeout instead of blocking forever: if the
+                // connection drops after Redis marked an entry as delivered
+                // but before the reply arrived, ConnectionWatchdog resends
+                // this XREADGROUP and the entry stays pending. Returning
+                // periodically lets poll() check pending entries again, so
+                // such a message is redelivered instead of being skipped
+                // until a newer message arrives.
                 readFuture = stream.readGroupAsync(id, "consumer",
-                                        StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(0)));
+                                        StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(5)));
                 return readFuture;
             }
             return CompletableFuture.completedFuture(r);
@@ -251,6 +258,17 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                                   "for i, v in ipairs(groups) do "
                                      + "local id1, id2 = string.match(v[8], '(.*)%-(.*)'); "
                                      + "score = math.min(tonumber(id1), score); "
+                                     // Never trim entries still pending for a group:
+                                     // an entry delivered before a disconnect can be
+                                     // older than the group's last-delivered id, and
+                                     // trimming it would lose the message for good.
+                                     + "if v[6] > 0 then "
+                                         + "local pending = redis.call('xpending', KEYS[1], v[2], '-', '+', 1); "
+                                         + "if #pending > 0 then "
+                                             + "local pid1, pid2 = string.match(pending[1][1], '(.*)%-(.*)'); "
+                                             + "score = math.min(tonumber(pid1), score); "
+                                         + "end; "
+                                     + "end; "
                                 + "end; " +
 
                                   "score = tostring(score) .. '-0';"

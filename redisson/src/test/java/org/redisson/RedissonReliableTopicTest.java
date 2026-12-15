@@ -3,12 +3,18 @@ package org.redisson;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RReliableTopic;
+import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.listener.MessageListener;
+import org.redisson.api.stream.StreamCreateGroupArgs;
+import org.redisson.api.stream.StreamMessageId;
+import org.redisson.api.stream.StreamReadGroupArgs;
 import org.redisson.config.Config;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -210,6 +216,38 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
         Awaitility.await().atMost(Duration.ofSeconds(5))
                 .untilAsserted(() -> assertThat(messages).containsExactly("first", "second"));
         assertThat(attempts).hasValue(3);
+    }
+
+    @Test
+    public void testTrimKeepsPendingEntries() throws InterruptedException {
+        RReliableTopic topic = redisson.getReliableTopic("testTrimPending");
+        topic.publish("first");
+        topic.publish("second");
+
+        // Simulate a subscriber whose first entry was delivered but never
+        // acknowledged (e.g. the XREADGROUP reply was lost on disconnect),
+        // while a newer entry was already delivered and acknowledged.
+        // The group's last-delivered id is then newer than its pending entry.
+        RStream<String, Object> stream = redisson.getStream("testTrimPending");
+        stream.createGroup(StreamCreateGroupArgs.name("manual").id(StreamMessageId.ALL));
+        Map<StreamMessageId, Map<String, Object>> delivered =
+                stream.readGroup("manual", "consumer", StreamReadGroupArgs.neverDelivered());
+        assertThat(delivered).hasSize(2);
+        StreamMessageId secondId = new ArrayList<>(delivered.keySet()).get(1);
+        stream.ack("manual", secondId);
+
+        Queue<String> messages = new ConcurrentLinkedQueue<>();
+        topic.addListener(String.class, (channel, message) -> messages.add(message));
+        Awaitility.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(messages).containsExactly("first", "second"));
+
+        // Cleanup after delivery must not trim the still-pending first entry,
+        // otherwise it could never be redelivered to the "manual" group.
+        Thread.sleep(500);
+        assertThat(stream.size()).isEqualTo(2);
+        assertThat(stream.pendingRange("manual", StreamMessageId.MIN, StreamMessageId.MAX, 10))
+                .hasSize(1);
+        topic.removeAllListeners();
     }
 
     @Test
