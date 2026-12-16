@@ -57,7 +57,7 @@ public class MasterSlaveEntry {
 
     volatile ClientConnectionsEntry masterEntry;
 
-    MasterSlaveEntry replacedBy;
+    volatile MasterSlaveEntry replacedBy;
 
     int references;
     

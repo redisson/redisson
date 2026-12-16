@@ -927,7 +927,9 @@ public class RedisExecutor<V, R> {
         }
 
         MasterSlaveEntry entry = source.getEntry();
-        if (entry != null) {
+        if (entry != null && !ignoreRedirect) {
+            // broadcast commands pin one entry per master; following replacedBy on scale-in
+            // would send a second copy to a master that already has its own copy
             entry = resolveReplacedEntry(entry);
         }
         if (source.getRedisClient() != null) {
