@@ -21,11 +21,14 @@ import org.redisson.client.codec.Codec;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.command.NoSyncedSlavesException;
+import org.redisson.connection.MasterSlaveEntry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -92,19 +95,42 @@ abstract class RenewalTask implements TimerTask {
         AtomicBoolean replicasLag = new AtomicBoolean();
         if (!executor.getServiceManager().isClusterSetup()) {
             Iterator<String> names = name2entry.keySet().iterator();
-            return repeat(() -> renewChunk(names, chunkSize, replicasLag));
+            return logFailure(repeat(() -> renewChunk(names, chunkSize, replicasLag)), name2entry::keySet);
         }
 
-        // slot by slot: a chunk is one script, and the keys of a script must share a slot
-        Iterator<Set<String>> slots = slot2names.values().iterator();
-        return repeat(() -> {
-            if (!slots.hasNext()) {
-                return null;
-            }
+        Map<MasterSlaveEntry, List<Set<String>>> master2slots = new HashMap<>();
+        for (Map.Entry<Integer, Set<String>> e : slot2names.entrySet()) {
+            MasterSlaveEntry master = executor.getConnectionManager().getWriteEntry(e.getKey());
+            master2slots.computeIfAbsent(master, k -> new ArrayList<>()).add(e.getValue());
+        }
 
-            Iterator<String> names = slots.next().iterator();
-            return repeat(() -> renewChunk(names, chunkSize, replicasLag));
+        List<CompletableFuture<Void>> chains = new ArrayList<>(master2slots.size());
+        for (List<Set<String>> masterSlots : master2slots.values()) {
+            Iterator<Set<String>> slots = masterSlots.iterator();
+            CompletionStage<Void> chain = repeat(() -> {
+                if (!slots.hasNext()) {
+                    return null;
+                }
+
+                Iterator<String> names = slots.next().iterator();
+                return repeat(() -> renewChunk(names, chunkSize, replicasLag));
+            });
+            chains.add(logFailure(chain, () -> {
+                List<String> names = new ArrayList<>();
+                masterSlots.forEach(names::addAll);
+                return names;
+            }).toCompletableFuture());
+        }
+        return CompletableFuture.allOf(chains.toArray(new CompletableFuture[0]));
+    }
+
+    private CompletionStage<Void> logFailure(CompletionStage<Void> chain, Supplier<Collection<String>> names) {
+        chain.whenComplete((r, e) -> {
+            if (e != null) {
+                log.error("Can't update locks {} expiration", names.get(), e);
+            }
         });
+        return chain;
     }
 
     /**
@@ -290,26 +316,17 @@ abstract class RenewalTask implements TimerTask {
     
     @Override
     public void run(Timeout timeout) {
-        // cleared before the renewal round, not after it completes: a lock added during a slow
-        // round then arms its own timeout instead of waiting for the round plus a period, and the
-        // round's own schedule() loses the CAS. The cost: rounds overlap while one outlasts a
-        // period. They still can't start more often than once per period, because only one
-        // timeout is ever pending
         scheduled.set(false);
         if (executor.getServiceManager().isShuttingDown()) {
             return;
         }
 
-        CompletionStage<Void> future = execute();
-        future.whenComplete((result, e) -> {
-            if (e != null) {
-                log.error("Can't update locks {} expiration", name2entry.keySet(), e);
-            }
+        if (name2entry.isEmpty()) {
+            return;
+        }
 
-            if (!name2entry.isEmpty()) {
-                schedule();
-            }
-        });
+        schedule();
+        execute();
     }
 
 }
