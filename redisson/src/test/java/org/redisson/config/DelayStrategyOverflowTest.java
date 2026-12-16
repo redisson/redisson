@@ -1,6 +1,7 @@
 package org.redisson.config;
 
 import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -343,5 +344,16 @@ class DelayStrategyOverflowTest {
         long average = sum / samples;
         assertTrue(average > 100,
                 "Delay collapsed at attempt " + attempt + " with large base delay, average: " + average + "ms");
+    }
+
+    @Test
+    void testEqualJitterDelayWithZeroBaseDelay() {
+        for (Duration baseDelay : new Duration[] {Duration.ZERO, Duration.ofNanos(500)}) {
+            DelayStrategy strategy = new EqualJitterDelay(baseDelay, Duration.ofSeconds(2));
+            for (int attempt : new int[] {0, 1, 10, 62, 63, 100}) {
+                assertEquals(Duration.ZERO, strategy.calcDelay(attempt),
+                        "Delay should be zero for base delay " + baseDelay + " at attempt " + attempt);
+            }
+        }
     }
 }
