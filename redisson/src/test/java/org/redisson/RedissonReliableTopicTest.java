@@ -213,20 +213,38 @@ public class RedissonReliableTopicTest extends RedisDockerTest {
     }
 
     @Test
-    public void testUnmatchedEntryDoesNotBlockPolling() throws InterruptedException {
-        RReliableTopic topic = redisson.getReliableTopic("testUnmatchedEntry");
+    public void testUnmatchedMessageDoesNotStopPolling() {
+        RReliableTopic topic = redisson.getReliableTopic("testUnmatchedMessage");
         Queue<String> messages = new ConcurrentLinkedQueue<>();
-        topic.addListener(String.class, (channel, message) -> messages.add(message));
+        topic.publish("first");
+        topic.publish(1);
 
-        // No String listener takes this Integer entry. It must be acked
-        // instead of staying pending, otherwise every poll re-reads it
-        // and XREADGROUP is never sent for newer entries.
-        topic.publish(123);
-        Thread.sleep(500);
+        topic.addListener(String.class, (channel, message) -> {
+            messages.add(message);
+            if (message.equals("first")) {
+                topic.publish("second");
+            }
+        });
 
-        topic.publish("hello");
         Awaitility.await().atMost(Duration.ofSeconds(5))
-                .untilAsserted(() -> assertThat(messages).containsExactly("hello"));
+                .untilAsserted(() -> assertThat(messages).containsExactly("first", "second"));
+        topic.removeAllListeners();
+    }
+
+    @Test
+    public void testMultipleUnmatchedMessagesDoNotStopPolling() {
+        RReliableTopic topic = redisson.getReliableTopic("testMultipleUnmatchedMessages");
+        Queue<String> messages = new ConcurrentLinkedQueue<>();
+        for (int i = 0; i < 101; i++) {
+            topic.publish(i);
+        }
+        topic.publish("before");
+
+        topic.addListener(String.class, (channel, message) -> messages.add(message));
+        topic.publish("after");
+
+        Awaitility.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(messages).containsExactly("before", "after"));
         topic.removeAllListeners();
     }
 
