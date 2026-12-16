@@ -41,6 +41,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  *
@@ -76,6 +77,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
     private volatile Timeout timeoutTask;
     private final RStream<String, Object> stream;
     private final AtomicBoolean subscribed = new AtomicBoolean();
+    private final AtomicLong subscriptionEpoch = new AtomicLong();
     private final String timeoutName;
 
     RedissonReliableTopic(Codec codec, CommandAsyncExecutor commandExecutor, String name) {
@@ -150,6 +152,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         if (!subscribed.compareAndSet(false, true)) {
             return new CompletableFutureWrapper<>(id);
         }
+        long subscriptionEpoch = this.subscriptionEpoch.incrementAndGet();
 
         RFuture<Void> addFuture = commandExecutor.evalWriteNoRetryAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
                           "redis.call('zadd', KEYS[2], ARGV[3], ARGV[2]);" +
@@ -160,17 +163,20 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         CompletionStage<String> f = addFuture.thenApply(r -> {
             renewExpiration();
 
-            poll(subscriberId);
+            poll(subscriberId, subscriptionEpoch);
             return id;
         });
 
         return new CompletableFutureWrapper<>(f);
     }
 
-    private void poll(String id) {
+    private void poll(String id, long subscriptionEpoch) {
+        if (!subscribed.get() || this.subscriptionEpoch.get() != subscriptionEpoch) {
+            return;
+        }
         RFuture<Map<StreamMessageId, Map<String, Object>>> f = stream.pendingRangeAsync(id, StreamMessageId.MIN, StreamMessageId.MAX, 100);
         CompletionStage<Map<StreamMessageId, Map<String, Object>>> ff = f.thenCompose(r -> {
-            if (!subscribed.get()) {
+            if (!subscribed.get() || this.subscriptionEpoch.get() != subscriptionEpoch) {
                 return CompletableFuture.completedFuture(r);
             }
 
@@ -208,6 +214,9 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         });
 
         ff.whenComplete((res, ex) -> {
+            if (!subscribed.get() || this.subscriptionEpoch.get() != subscriptionEpoch) {
+                return;
+            }
             if (ex != null) {
                 if (getServiceManager().isShuttingDown(ex)) {
                     return;
@@ -225,7 +234,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                         return;
                     }
 
-                    poll(id);
+                    poll(id, subscriptionEpoch);
                 }, 1, TimeUnit.SECONDS);
                 return;
             }
@@ -240,21 +249,20 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                             if (e.getType().isInstance(m)) {
                                 matched = true;
                                 ((MessageListener<Object>) e.getListener()).onMessage(getRawName(), m);
-                                stream.ack(id, entry.getKey());
+                                ack(id, entry.getKey(), subscriptionEpoch);
                             }
                         }
                         if (!matched) {
-                            // No listener of this subscriber takes this type.
-                            // Ack it instead of leaving it pending: otherwise
-                            // every poll re-reads it, XREADGROUP is never
-                            // sent again and the subscriber stays stuck.
-                            stream.ack(id, entry.getKey());
+                            ack(id, entry.getKey(), subscriptionEpoch);
                         }
                     }
                 }, getServiceManager().getExecutor());
             }
 
             done.whenComplete((r, listenerException) -> {
+                if (!subscribed.get() || this.subscriptionEpoch.get() != subscriptionEpoch) {
+                    return;
+                }
                 if (listenerException != null) {
                     if (getServiceManager().isShuttingDown(listenerException)) {
                         return;
@@ -267,7 +275,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                             return;
                         }
 
-                        poll(id);
+                        poll(id, subscriptionEpoch);
                     }, 1, TimeUnit.SECONDS);
                     return;
                 }
@@ -308,15 +316,21 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                         return;
                     }
 
-                    if (!re || !subscribed.get()) {
+                    if (!re || !subscribed.get() || this.subscriptionEpoch.get() != subscriptionEpoch) {
                         return;
                     }
 
-                    poll(id);
+                    poll(id, subscriptionEpoch);
                 });
             });
 
         });
+    }
+
+    private void ack(String id, StreamMessageId entryId, long subscriptionEpoch) {
+        if (subscribed.get() && this.subscriptionEpoch.get() == subscriptionEpoch) {
+            stream.ack(id, entryId);
+        }
     }
 
     @Override
