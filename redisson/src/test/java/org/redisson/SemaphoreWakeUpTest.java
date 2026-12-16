@@ -35,23 +35,23 @@ public class SemaphoreWakeUpTest {
     private int scriptsSent;
     // null: the script replies false at once; otherwise the script returns this future
     private CompletableFuture<Boolean> pendingReply;
-    private RedissonLockEntry entry;
+    private RedissonSemaphoreEntry entry;
     private CommandAsyncExecutor executor;
 
     @BeforeEach
     public void setUp() {
         scriptsSent = 0;
         pendingReply = null;
-        entry = new RedissonLockEntry(new CompletableFuture<>());
+        entry = new RedissonSemaphoreEntry(new CompletableFuture<>());
 
         SemaphorePubSub semaphorePubSub = new MockUp<SemaphorePubSub>() {
             @Mock
-            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+            public CompletableFuture<RedissonSemaphoreEntry> subscribe(String entryName, String channelName) {
                 return CompletableFuture.completedFuture(entry);
             }
 
             @Mock
-            public void unsubscribe(RedissonLockEntry subscribed, String entryName, String channelName) {
+            public void unsubscribe(RedissonSemaphoreEntry subscribed, String entryName, String channelName) {
             }
 
             @Mock
@@ -149,7 +149,7 @@ public class SemaphoreWakeUpTest {
         int sent = scriptsSent;
 
         waiter1.cancel(false);
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         // waiter 2 tried again
         assertThat(scriptsSent).isEqualTo(sent + 1);
@@ -166,7 +166,7 @@ public class SemaphoreWakeUpTest {
         int sent = scriptsSent;
         Thread.sleep(300);
 
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         assertThat(waiter1.toCompletableFuture()).isCompletedWithValue(false);
         // waiter 2 tried again
@@ -181,7 +181,7 @@ public class SemaphoreWakeUpTest {
         RFuture<Boolean> waiter2 = semaphore.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
         int sent = scriptsSent;
 
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         // waiter 1 tried again, waiter 2 still waits
         assertThat(scriptsSent).isEqualTo(sent + 1);
@@ -196,7 +196,7 @@ public class SemaphoreWakeUpTest {
 
         // a message: the waiter tries again, its script is in flight
         pendingReply = new CompletableFuture<>();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         // the wake-up of another release is kept in the latch
         entry.getLatch().release();
         // the waiter is cancelled, then the reply comes: no permit
@@ -213,7 +213,7 @@ public class SemaphoreWakeUpTest {
 
         // a message: the waiter tries again, its script is in flight
         pendingReply = new CompletableFuture<>();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         // the wake-up of another release is kept in the latch
         entry.getLatch().release();
         // the waiter is cancelled, then the reply comes: no permit

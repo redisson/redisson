@@ -15,7 +15,7 @@
  */
 package org.redisson.pubsub;
 
-import org.redisson.RedissonLockEntry;
+import org.redisson.RedissonSemaphoreEntry;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -24,29 +24,25 @@ import java.util.concurrent.CompletableFuture;
  * @author Nikita Koksharov
  *
  */
-public class SemaphorePubSub extends PublishSubscribe<RedissonLockEntry> {
+public class SemaphorePubSub extends PublishSubscribe<RedissonSemaphoreEntry> {
 
     public SemaphorePubSub(PublishSubscribeService service) {
         super(service);
     }
 
     @Override
-    protected RedissonLockEntry createEntry(CompletableFuture<RedissonLockEntry> newPromise) {
-        return new RedissonLockEntry(newPromise);
+    protected RedissonSemaphoreEntry createEntry(CompletableFuture<RedissonSemaphoreEntry> newPromise) {
+        return new RedissonSemaphoreEntry(newPromise);
     }
 
     @Override
-    protected void onMessage(RedissonLockEntry value, Long message) {
+    protected void onMessage(RedissonSemaphoreEntry value, Long message) {
         int wakeUps = Math.min(value.acquired(), message.intValue());
         if (wakeUps <= 0) {
             return;
         }
 
-        for (int i = 0; i < wakeUps; i++) {
-            value.tryRunListener();
-        }
-
-        value.getLatch().release(wakeUps);
+        value.wakeWaiters(wakeUps);
     }
 
 }

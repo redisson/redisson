@@ -44,7 +44,7 @@ public class PermitExpirableSemaphoreCancelTest {
     private CompletableFuture<Object> pendingReply;
     private int scriptsSent;
     private int permitsReleased;
-    private RedissonLockEntry entry;
+    private RedissonSemaphoreEntry entry;
     private RedissonPermitExpirableSemaphore semaphore;
 
     @BeforeEach
@@ -53,16 +53,16 @@ public class PermitExpirableSemaphoreCancelTest {
         pendingReply = null;
         scriptsSent = 0;
         permitsReleased = 0;
-        entry = new RedissonLockEntry(new CompletableFuture<>());
+        entry = new RedissonSemaphoreEntry(new CompletableFuture<>());
 
         SemaphorePubSub semaphorePubSub = new MockUp<SemaphorePubSub>() {
             @Mock
-            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+            public CompletableFuture<RedissonSemaphoreEntry> subscribe(String entryName, String channelName) {
                 return CompletableFuture.completedFuture(entry);
             }
 
             @Mock
-            public void unsubscribe(RedissonLockEntry subscribed, String entryName, String channelName) {
+            public void unsubscribe(RedissonSemaphoreEntry subscribed, String entryName, String channelName) {
             }
 
             @Mock
@@ -199,7 +199,7 @@ public class PermitExpirableSemaphoreCancelTest {
         waiter1.cancel(false);
         // a permit is released: the message polls the listener of waiter 1
         reply = "OK";
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         // waiter 1 sent no script, waiter 2 sent one and has the permit
         assertThat(scriptsSent).isEqualTo(sent + 1);
@@ -217,7 +217,7 @@ public class PermitExpirableSemaphoreCancelTest {
 
         // a message: the waiter tries again, its script is on its way
         pendingReply = new CompletableFuture<>();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         // the waiter is cancelled, then the reply comes: the permit is its own
         waiter.cancel(false);
         pendingReply.complete("OK");
@@ -250,7 +250,7 @@ public class PermitExpirableSemaphoreCancelTest {
 
         // a message: the waiter tries again, its script is on its way
         pendingReply = new CompletableFuture<>();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         int sent = scriptsSent;
         // another message leaves a wake-up in the latch, for a waiter that is not parked
         entry.getLatch().release();

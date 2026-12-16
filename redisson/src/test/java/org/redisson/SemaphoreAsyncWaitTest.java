@@ -101,23 +101,23 @@ public class SemaphoreAsyncWaitTest {
     private Object reply;
     private int scriptsSent;
     private List<FakeTimeout> timeouts;
-    private RedissonLockEntry entry;
+    private RedissonSemaphoreEntry entry;
     private CommandAsyncExecutor executor;
 
     @BeforeEach
     public void setUp() {
         scriptsSent = 0;
         timeouts = new ArrayList<>();
-        entry = new RedissonLockEntry(new CompletableFuture<>());
+        entry = new RedissonSemaphoreEntry(new CompletableFuture<>());
 
         SemaphorePubSub semaphorePubSub = new MockUp<SemaphorePubSub>() {
             @Mock
-            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+            public CompletableFuture<RedissonSemaphoreEntry> subscribe(String entryName, String channelName) {
                 return CompletableFuture.completedFuture(entry);
             }
 
             @Mock
-            public void unsubscribe(RedissonLockEntry subscribed, String entryName, String channelName) {
+            public void unsubscribe(RedissonSemaphoreEntry subscribed, String entryName, String channelName) {
             }
 
             @Mock
@@ -228,7 +228,7 @@ public class SemaphoreAsyncWaitTest {
 
         // netty has marked the timeout expired, and before its task runs a message polls the listener
         timeouts.get(0).expire();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         timeouts.get(0).run();
 
         assertCompletedWithNoPermit(future, permitExpirable);
@@ -244,7 +244,7 @@ public class SemaphoreAsyncWaitTest {
         int sent = scriptsSent;
 
         timeouts.get(0).expire();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         timeouts.get(0).run();
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
@@ -264,7 +264,7 @@ public class SemaphoreAsyncWaitTest {
 
         // the timeout that is due first has expired, and before its task runs a message polls the listener
         due.expire();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         due.run();
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
@@ -300,7 +300,7 @@ public class SemaphoreAsyncWaitTest {
         int sent = scriptsSent;
 
         // a permit is released: the message polls one listener, and it is the one of the waiting attempt
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
         assertThat(future).isNotDone();
@@ -322,7 +322,7 @@ public class SemaphoreAsyncWaitTest {
         int sent = scriptsSent;
 
         // a permit is released: the message polls one listener, and it is the one of the waiting attempt
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
         assertThat(future).isNotDone();
@@ -338,7 +338,7 @@ public class SemaphoreAsyncWaitTest {
 
         // netty has marked the timeout expired, and before its task runs a message polls the listener
         timeouts.get(0).expire();
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
         timeouts.get(0).run();
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
@@ -352,7 +352,7 @@ public class SemaphoreAsyncWaitTest {
         assertThat(timeouts).hasSize(1);
         int sent = scriptsSent;
 
-        entry.tryRunListener();
+        entry.wakeWaiters(1);
 
         assertThat(scriptsSent).isEqualTo(sent + 1);
         assertThat(timeouts.get(0).isCancelled()).isTrue();
