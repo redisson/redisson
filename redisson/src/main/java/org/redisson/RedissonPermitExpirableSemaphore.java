@@ -83,7 +83,14 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
 
         CompletableFuture<RedissonSemaphoreEntry> future = subscribe();
         semaphorePubSub.timeout(future);
-        RedissonSemaphoreEntry entry = commandExecutor.getInterrupted(future);
+        RedissonSemaphoreEntry entry;
+        try {
+            entry = commandExecutor.getInterrupted(future);
+        } catch (InterruptedException e) {
+            future.thenAccept(this::unsubscribe);
+            throw e;
+        }
+
         try {
             boolean woken = false;
             while (true) {
@@ -505,7 +512,11 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             LOGGER.error(e.getMessage(), e);
             return Collections.emptyList();
         } catch (TimeoutException e) {
+            future.thenAccept(this::unsubscribe);
             return Collections.emptyList();
+        } catch (InterruptedException e) {
+            future.thenAccept(this::unsubscribe);
+            throw e;
         }
 
         try {

@@ -76,7 +76,16 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
 
         CompletableFuture<RedissonSemaphoreEntry> future = subscribe();
         semaphorePubSub.timeout(future);
-        RedissonSemaphoreEntry entry = commandExecutor.getInterrupted(future);
+        RedissonSemaphoreEntry entry;
+        try {
+            entry = commandExecutor.getInterrupted(future);
+        } catch (InterruptedException e) {
+            // getInterrupted() fails the future, and what a failed future holds of the subscription is given
+            // back when the subscription comes. If it came as the thread was interrupted, it is given up here
+            future.thenAccept(this::unsubscribe);
+            throw e;
+        }
+
         try {
             boolean woken = false;
             while (true) {
@@ -355,8 +364,12 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             LOGGER.error(e.getMessage(), e);
             return false;
         } catch (TimeoutException | CancellationException e) {
+            future.thenAccept(this::unsubscribe);
             LOGGER.debug("unable to subscribe for permits acquisition, permits: {}, name: {}", permits, getName());
             return false;
+        } catch (InterruptedException e) {
+            future.thenAccept(this::unsubscribe);
+            throw e;
         }
 
         try {
