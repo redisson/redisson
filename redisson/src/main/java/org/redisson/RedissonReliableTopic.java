@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -183,7 +184,25 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                 // until a newer message arrives.
                 readFuture = stream.readGroupAsync(id, "consumer",
                                         StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(5)));
-                return readFuture;
+                // A newer entry can arrive while an older one is still
+                // pending (its XREADGROUP reply was lost on disconnect).
+                // Re-check pending entries and deliver them together with
+                // the new ones, before the cleanup below can trim the
+                // pending entry based on the group's last-delivered id.
+                // Entries already deleted from the stream are skipped by
+                // pendingRange, so stale pending ids cannot block polling.
+                return readFuture.thenCompose(newEntries ->
+                        stream.pendingRangeAsync(id, StreamMessageId.MIN, StreamMessageId.MAX, 100)
+                                .thenApply(pending -> {
+                                    Map<StreamMessageId, Map<String, Object>> merged = new LinkedHashMap<>();
+                                    pending.forEach((entryId, value) -> {
+                                        if (!newEntries.containsKey(entryId)) {
+                                            merged.put(entryId, value);
+                                        }
+                                    });
+                                    merged.putAll(newEntries);
+                                    return merged;
+                                }));
             }
             return CompletableFuture.completedFuture(r);
         });
@@ -216,12 +235,21 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                 done = CompletableFuture.runAsync(() -> {
                     for (Map.Entry<StreamMessageId, Map<String, Object>> entry : res.entrySet()) {
                         Object m = entry.getValue().get("m");
-                        listeners.values().forEach(e -> {
+                        boolean matched = false;
+                        for (Entry e : listeners.values()) {
                             if (e.getType().isInstance(m)) {
+                                matched = true;
                                 ((MessageListener<Object>) e.getListener()).onMessage(getRawName(), m);
                                 stream.ack(id, entry.getKey());
                             }
-                        });
+                        }
+                        if (!matched) {
+                            // No listener of this subscriber takes this type.
+                            // Ack it instead of leaving it pending: otherwise
+                            // every poll re-reads it, XREADGROUP is never
+                            // sent again and the subscriber stays stuck.
+                            stream.ack(id, entry.getKey());
+                        }
                     }
                 }, getServiceManager().getExecutor());
             }
@@ -258,17 +286,6 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                                   "for i, v in ipairs(groups) do "
                                      + "local id1, id2 = string.match(v[8], '(.*)%-(.*)'); "
                                      + "score = math.min(tonumber(id1), score); "
-                                     // Never trim entries still pending for a group:
-                                     // an entry delivered before a disconnect can be
-                                     // older than the group's last-delivered id, and
-                                     // trimming it would lose the message for good.
-                                     + "if v[6] > 0 then "
-                                         + "local pending = redis.call('xpending', KEYS[1], v[2], '-', '+', 1); "
-                                         + "if #pending > 0 then "
-                                             + "local pid1, pid2 = string.match(pending[1][1], '(.*)%-(.*)'); "
-                                             + "score = math.min(tonumber(pid1), score); "
-                                         + "end; "
-                                     + "end; "
                                 + "end; " +
 
                                   "score = tostring(score) .. '-0';"
