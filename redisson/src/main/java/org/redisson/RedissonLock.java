@@ -195,15 +195,6 @@ public class RedissonLock extends RedissonBaseLock {
     }
 
     private RFuture<Boolean> tryAcquireOnceAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
-        return tryAcquireOnceAsync(waitTime, leaseTime, unit, threadId, true);
-    }
-
-    /**
-     * Acquires the lock once. The renewal of a lock without lease time is scheduled by the caller when
-     * {@code scheduleRenewal} is false.
-     */
-    private RFuture<Boolean> tryAcquireOnceAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId,
-                                                 boolean scheduleRenewal) {
         CompletionStage<Boolean> acquiredFuture;
         if (leaseTime > 0) {
             acquiredFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_NULL_BOOLEAN);
@@ -219,8 +210,6 @@ public class RedissonLock extends RedissonBaseLock {
             if (acquired) {
                 if (leaseTime > 0) {
                     internalLockLeaseTime = unit.toMillis(leaseTime);
-                } else if (scheduleRenewal) {
-                    scheduleExpirationRenewal(threadId);
                 }
             }
             return acquired;
@@ -264,8 +253,7 @@ public class RedissonLock extends RedissonBaseLock {
         // The renewal is scheduled below, after the result was received, and not when the reply arrived.
         // A thread that is interrupted while it waits for the reply does not get the lock, also when
         // Redis has acquired it: the lock then expires on its own instead of being renewed.
-        boolean acquired = get(getServiceManager().execute(
-                () -> tryAcquireOnceAsync(-1, -1, null, threadId, false)));
+        boolean acquired = get(getServiceManager().execute(() -> tryAcquireOnceAsync(-1, -1, null, threadId)));
         if (acquired) {
             scheduleExpirationRenewal(threadId);
         }
@@ -533,7 +521,7 @@ public class RedissonLock extends RedissonBaseLock {
 
     @Override
     public RFuture<Boolean> tryLockAsync(long threadId) {
-        return getServiceManager().execute(() -> tryAcquireOnceAsync(-1, -1, null, threadId));
+        return renewIfReceived(threadId, getServiceManager().execute(() -> tryAcquireOnceAsync(-1, -1, null, threadId)));
     }
 
     @Override

@@ -109,6 +109,27 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
         resetLeaseTime(unlockResult);
     }
 
+    protected final RFuture<Boolean> renewIfReceived(long threadId, CompletionStage<Boolean> attempt) {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        attempt.whenComplete((acquired, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
+            if (!acquired) {
+                result.complete(false);
+                return;
+            }
+
+            scheduleExpirationRenewal(threadId);
+            if (!result.complete(true)) {
+                cancelExpirationRenewal(threadId);
+            }
+        });
+        return new CompletableFutureWrapper<>(result);
+    }
+
     protected final <T> RFuture<T> evalWriteSyncedNoRetryAsync(String key, Codec codec, RedisCommand<T> evalCommandType, String script, List<Object> keys, Object... params) {
         return commandExecutor.syncedEvalNoRetry(key, codec, evalCommandType, script, keys, params);
     }
