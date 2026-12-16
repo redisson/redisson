@@ -19,6 +19,7 @@ import io.netty.util.Timeout;
 import org.redisson.RedissonSemaphoreEntry.PermitsListener;
 import org.redisson.api.RFuture;
 import org.redisson.api.RSemaphore;
+import org.redisson.client.RedisException;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisCommands;
@@ -86,8 +87,8 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             throw e;
         }
 
+        boolean woken = false;
         try {
-            boolean woken = false;
             while (true) {
                 if (tryAcquire(permits)) {
                     return;
@@ -101,6 +102,11 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 entry.awaitWakeUp(permits);
                 woken = true;
             }
+        } catch (RedisException e) {
+            if (woken && e.getCause() instanceof InterruptedException) {
+                entry.wakeWaiters(1);
+            }
+            throw e;
         } finally {
             unsubscribe(entry);
         }
@@ -293,7 +299,21 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
 
     @Override
     public boolean tryAcquire(int permits) {
-        return get(tryAcquireAsync(permits));
+        RFuture<Boolean> attempt = tryAcquireAsync(permits);
+        boolean answered = false;
+        try {
+            boolean acquired = get(new CompletableFutureWrapper<>(attempt.thenApply(reply -> reply)));
+            answered = true;
+            return acquired;
+        } finally {
+            if (!answered) {
+                attempt.thenAccept(acquired -> {
+                    if (acquired) {
+                        releaseAsync(permits);
+                    }
+                });
+            }
+        }
     }
     
     @Override
@@ -372,6 +392,7 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             throw e;
         }
 
+        boolean woken = false;
         try {
             time -= System.currentTimeMillis() - current;
             if (time <= 0) {
@@ -379,7 +400,6 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 return false;
             }
 
-            boolean woken = false;
             while (true) {
                 current = System.currentTimeMillis();
                 if (tryAcquire(permits)) {
@@ -414,6 +434,11 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                     return false;
                 }
             }
+        } catch (RedisException e) {
+            if (woken && e.getCause() instanceof InterruptedException) {
+                entry.wakeWaiters(1);
+            }
+            throw e;
         } finally {
             unsubscribe(entry);
         }

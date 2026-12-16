@@ -20,6 +20,7 @@ import io.netty.util.Timeout;
 import org.redisson.RedissonSemaphoreEntry.PermitsListener;
 import org.redisson.api.RFuture;
 import org.redisson.api.RPermitExpirableSemaphore;
+import org.redisson.client.RedisException;
 import org.redisson.client.codec.ByteArrayCodec;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommands;
@@ -91,8 +92,8 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             throw e;
         }
 
+        boolean woken = false;
         try {
-            boolean woken = false;
             while (true) {
                 Long nearestTimeout;
                 ids = tryAcquire(permits, leaseTime, timeUnit);
@@ -116,6 +117,11 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                     woken = true;
                 }
             }
+        } catch (RedisException e) {
+            if (woken && e.getCause() instanceof InterruptedException) {
+                entry.wakeWaiters(1);
+            }
+            throw e;
         } finally {
             unsubscribe(entry);
         }
@@ -366,7 +372,21 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
 
     private List<String> tryAcquire(int permits, long leaseTime, TimeUnit timeUnit) {
         long timeoutDate = calcTimeout(leaseTime, timeUnit);
-        return get(tryAcquireAsync(permits, timeoutDate));
+        RFuture<List<String>> attempt = tryAcquireAsync(permits, timeoutDate);
+        boolean answered = false;
+        try {
+            List<String> ids = get(new CompletableFutureWrapper<>(attempt.thenApply(reply -> reply)));
+            answered = true;
+            return ids;
+        } finally {
+            if (!answered) {
+                attempt.thenAccept(ids -> {
+                    if (!ids.isEmpty() && !hasOnlyNearestTimeout(ids)) {
+                        releaseAsync(ids);
+                    }
+                });
+            }
+        }
     }
 
     private long calcTimeout(long leaseTime, TimeUnit timeUnit) {
@@ -519,13 +539,13 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
             throw e;
         }
 
+        boolean woken = false;
         try {
             time -= System.currentTimeMillis() - current;
             if (time <= 0) {
                 return Collections.emptyList();
             }
             
-            boolean woken = false;
             while (true) {
                 current = System.currentTimeMillis();
                 Long nearestTimeout;
@@ -567,6 +587,13 @@ public class RedissonPermitExpirableSemaphore extends RedissonExpirable implemen
                     return Collections.emptyList();
                 }
             }
+        } catch (RedisException e) {
+            // Woken, and interrupted while the reply of its attempt was on its way. If the script takes nothing,
+            // nobody else is told that permits are free: the wake-up goes to the next waiter
+            if (woken && e.getCause() instanceof InterruptedException) {
+                entry.wakeWaiters(1);
+            }
+            throw e;
         } finally {
             unsubscribe(entry);
         }
