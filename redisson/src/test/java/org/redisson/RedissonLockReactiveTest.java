@@ -79,7 +79,8 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
 
             sync(lock1.lock(5, TimeUnit.SECONDS));
             sync(lock1.unlock());
-            assertThat(latch.getCount()).isEqualTo(3);
+
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(latch.getCount()).isEqualTo(3));
 
             try {
                 sync(lock1.lock(5, TimeUnit.SECONDS));
@@ -94,7 +95,7 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
                 sync(lock1.lock(5, TimeUnit.SECONDS));
                 sync(lock1.unlock());
                 assertThat(sync(lock1.isLocked())).isFalse();
-                assertThat(latch.getCount()).isEqualTo(1);
+                await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(latch.getCount()).isEqualTo(1));
 
                 sync(lock1.removeListener(listenerId2));
                 sync(lock1.lock(5, TimeUnit.SECONDS));
