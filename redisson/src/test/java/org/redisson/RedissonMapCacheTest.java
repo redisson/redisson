@@ -1370,6 +1370,36 @@ public class RedissonMapCacheTest extends BaseMapTest {
     }
 
     @Test
+    public void testPutAllWithTTLAfterExpiration() throws InterruptedException {
+        Config config = createConfig();
+        config.setMaxCleanUpDelay(2);
+        config.setMinCleanUpDelay(2);
+        RedissonClient redisson = Redisson.create(config);
+
+        RMapCache<Integer, Integer> map = redisson.getMapCache("testPutAllWithTTLAfterExpiration");
+        map.put(1, 1, 1, TimeUnit.SECONDS);
+        map.put(2, 1, 0, TimeUnit.SECONDS, 1, TimeUnit.SECONDS);
+        // not expired yet when putAll() is called
+        map.put(3, 1, 0, TimeUnit.SECONDS, 1500, TimeUnit.MILLISECONDS);
+
+        Thread.sleep(1100);
+
+        Map<Integer, Integer> values = new HashMap<>();
+        values.put(1, 2);
+        values.put(2, 2);
+        values.put(3, 2);
+        map.putAll(values, 10, TimeUnit.SECONDS);
+        assertThat(map.getAll(values.keySet())).isEqualTo(values);
+
+        // wait for eviction task
+        Thread.sleep(2000);
+
+        assertThat(map.getAll(values.keySet())).isEqualTo(values);
+
+        redisson.shutdown();
+    }
+
+    @Test
     public void testAddAndGetAfterExpiration() throws InterruptedException {
         Config config = createConfig();
         config.setMaxCleanUpDelay(2);

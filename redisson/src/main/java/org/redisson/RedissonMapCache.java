@@ -3178,6 +3178,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "else " +
                         "    redis.call('zrem', KEYS[2], key); " +
                         "end; " +
+                        "redis.call('zrem', KEYS[3], key); " +
                         "" +
                         "local newvalue = struct.pack('dLc0', 0, string.len(value), value);" +
                         "redis.call('hset', KEYS[1], key, newvalue);" +
