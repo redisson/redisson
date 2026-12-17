@@ -1459,9 +1459,13 @@ public class RedissonTest extends RedisDockerTest {
                 .pollFirstFromAnyAsync(Duration.ofSeconds(60), 1);
         RFuture<List<ScoredEntry<Integer>>> entries = cc.<Integer>getScoredSortedSet("test-set")
                 .pollFirstEntriesAsync(Duration.ofSeconds(60), 1);
+
+        RFuture<Integer> element = cc.<Integer>getBlockingQueue("test-queue-with-leading-key")
+                .pollAsync(60, TimeUnit.SECONDS);
         Thread.sleep(1000);
         assertThat(elements.isDone()).isFalse();
         assertThat(entries.isDone()).isFalse();
+        assertThat(element.isDone()).isFalse();
 
         s.updateRotation(List.of("127.0.0.2"));
 
@@ -1473,6 +1477,8 @@ public class RedissonTest extends RedisDockerTest {
         redisson.getScoredSortedSet("test-set").add(1, 2);
         assertThat(elements.get(5, TimeUnit.SECONDS)).containsExactly(Map.entry("test-queue", List.of(1)));
         assertThat(entries.get(5, TimeUnit.SECONDS)).extracting(ScoredEntry::getValue).containsExactly(2);
+        redisson.getBlockingQueue("test-queue-with-leading-key").add(3);
+        assertThat(element.get(5, TimeUnit.SECONDS)).isEqualTo(3);
 
         cc.shutdown();
         s.stop();
