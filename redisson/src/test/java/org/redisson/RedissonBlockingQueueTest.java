@@ -8,8 +8,10 @@ import org.redisson.api.Entry;
 import org.redisson.api.RBlockingQueue;
 import org.redisson.api.RFuture;
 import org.redisson.api.RQueue;
+import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.queue.QueueMoveElementsArgs;
 import org.redisson.api.RedissonClient;
+import org.redisson.client.protocol.ScoredEntry;
 import org.redisson.config.Config;
 import org.testcontainers.containers.ContainerState;
 import org.testcontainers.containers.GenericContainer;
@@ -62,6 +64,28 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         redisson.shutdown();
     }
     
+    @Test
+    public void testMoveWithBrokenConnection() throws InterruptedException, ExecutionException, TimeoutException {
+        GenericContainer<?> redis = createContainer();
+        redis.start();
+
+        Config config = createConfig(redis);
+        RedissonClient redisson = Redisson.create(config);
+        RBlockingQueue<Integer> queue1 = redisson.getBlockingQueue("queue");
+        RFuture<List<Integer>> f = queue1.moveAsync(Duration.ofSeconds(5),
+                                            QueueMoveElementsArgs.to("destination")
+                                                                 .count(1));
+
+        Assertions.assertThrows(TimeoutException.class, () -> {
+            f.toCompletableFuture().get(1, TimeUnit.SECONDS);
+        });
+        redis.stop();
+
+        assertThat(f.get(10, TimeUnit.SECONDS)).isEmpty();
+
+        redisson.shutdown();
+    }
+
     @Test
     @Timeout(3)
     public void testShortPoll() throws InterruptedException {
@@ -363,6 +387,34 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         assertThat(queue1.size()).isEqualTo(2);
         
         redisson.shutdown();
+    }
+
+    @Test
+    public void testTimeoutOfCommandsWithCount() throws Exception {
+        RBlockingQueue<Integer> queue = redisson.getBlockingQueue("queue:timeout");
+        RBlockingQueue<Integer> source = redisson.getBlockingQueue("queue:timeout:source");
+        RQueue<Integer> destination = redisson.getQueue("queue:timeout:destination");
+        RScoredSortedSet<Integer> set = redisson.getScoredSortedSet("queue:timeout:set");
+
+        RFuture<Map<String, List<Integer>>> polled = queue.pollFirstFromAnyAsync(Duration.ofSeconds(10), 1);
+        RFuture<List<Integer>> moved = source.moveAsync(Duration.ofSeconds(10),
+                                            QueueMoveElementsArgs.to(destination.getName())
+                                                                 .count(1));
+        RFuture<List<ScoredEntry<Integer>>> entries = set.pollFirstEntriesAsync(Duration.ofSeconds(10), 1);
+        // the timeout of BLMPOP, BLMOVEM and BZMPOP is neither their last parameter nor their count:
+        // read from the count, it would end the wait after 1 + 3 seconds
+        Thread.sleep(4500);
+        assertThat(polled.isDone()).isFalse();
+        assertThat(moved.isDone()).isFalse();
+        assertThat(entries.isDone()).isFalse();
+
+        queue.add(1);
+        source.add(2);
+        set.add(1, 3);
+        assertThat(polled.get(5, TimeUnit.SECONDS)).containsExactly(Map.entry("queue:timeout", List.of(1)));
+        assertThat(moved.get(5, TimeUnit.SECONDS)).containsExactly(2);
+        assertThat(destination).containsExactly(2);
+        assertThat(entries.get(5, TimeUnit.SECONDS)).extracting(ScoredEntry::getValue).containsExactly(3);
     }
 
     @Test
