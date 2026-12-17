@@ -9,8 +9,11 @@ import org.redisson.rx.BaseRxTest;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 public class RedissonLockRxTest extends BaseRxTest {
 
@@ -23,6 +26,20 @@ public class RedissonLockRxTest extends BaseRxTest {
         sync(m.lock());
         assertThat(sync(l1.isLocked())).isTrue();
         assertThat(sync(l2.isLocked())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockTimeoutGivesBackTheLocks() {
+        RLockRx l1 = redisson.getLock("multiLockRxTimeout1");
+        RLockRx l2 = redisson.getLock("multiLockRxTimeout2");
+
+        sync(l2.lock(1, TimeUnit.SECONDS, Long.MAX_VALUE));
+
+        RLockRx m = redisson.getMultiLock(l1, l2);
+        assertThatThrownBy(() -> sync(m.lock().timeout(300, TimeUnit.MILLISECONDS)))
+                .hasRootCauseInstanceOf(TimeoutException.class);
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !sync(l1.isLocked()) && !sync(l2.isLocked()));
     }
 
     @Test

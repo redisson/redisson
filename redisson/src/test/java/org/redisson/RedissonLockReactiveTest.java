@@ -6,10 +6,14 @@ import org.redisson.api.ExpiredObjectListener;
 import org.redisson.api.RLockReactive;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 public class RedissonLockReactiveTest extends BaseReactiveTest {
 
@@ -22,6 +26,20 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
         sync(m.lock());
         assertThat(sync(l1.isLocked())).isTrue();
         assertThat(sync(l2.isLocked())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockTimeoutGivesBackTheLocks() {
+        RLockReactive l1 = redisson.getLock("multiLockReactiveTimeout1");
+        RLockReactive l2 = redisson.getLock("multiLockReactiveTimeout2");
+
+        sync(l2.lock(1, TimeUnit.SECONDS, Long.MAX_VALUE));
+
+        RLockReactive m = redisson.getMultiLock(l1, l2);
+        assertThatThrownBy(() -> sync(m.tryLock(10, TimeUnit.SECONDS).timeout(Duration.ofMillis(300))))
+                .hasRootCauseInstanceOf(TimeoutException.class);
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !sync(l1.isLocked()) && !sync(l2.isLocked()));
     }
 
     @Test
