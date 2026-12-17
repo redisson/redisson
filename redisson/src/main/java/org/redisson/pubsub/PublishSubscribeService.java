@@ -29,6 +29,7 @@ import org.redisson.client.protocol.pubsub.PubSubType;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.config.MasterSlaveServersConfig;
 import org.redisson.config.ReadMode;
+import org.redisson.config.PatternSubscriptionMode;
 import org.redisson.config.ShardedSubscriptionMode;
 import org.redisson.connection.ClientConnectionsEntry;
 import org.redisson.connection.ConnectionManager;
@@ -1169,8 +1170,21 @@ public class PublishSubscribeService {
     }
 
     public void checkPatternSupport(RedisConnection connection) {
+        checkPatternSupport(PatternSubscriptionMode.AUTO, connection);
+    }
+
+    public void checkPatternSupport(PatternSubscriptionMode mode, RedisConnection connection) {
+        if (mode == PatternSubscriptionMode.OFF) {
+            setPatternSupported(false);
+            return;
+        }
+        if (mode == PatternSubscriptionMode.ON) {
+            setPatternSupported(true);
+            return;
+        }
         try {
             connection.sync(RedisCommands.PUBSUB_NUMPAT);
+            setPatternSupported(true);
         } catch (Exception e) {
             setPatternSupported(false);
         }
