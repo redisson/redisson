@@ -7,11 +7,16 @@ import org.junit.jupiter.api.Test;
 import org.redisson.api.AsyncIterator;
 import org.redisson.api.RSetCache;
 import org.redisson.api.listener.SetAddListener;
+import org.redisson.client.RedisReadonlyException;
 import org.redisson.client.codec.IntegerCodec;
+import org.redisson.client.codec.StringCodec;
 import org.redisson.eviction.EvictionScheduler;
+import org.redisson.eviction.SetCacheEvictionTask;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.listener.SetExpiredListener;
 import org.redisson.config.Config;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
 import java.util.concurrent.ConcurrentHashMap;
 
 import java.io.Serializable;
@@ -859,6 +864,90 @@ public class RedissonSetCacheTest extends RedisDockerTest {
             set.destroy();
         } finally {
             redisson.shutdown();
+        }
+    }
+
+    private static RedissonClient createClient(int minCleanUpDelay, int maxCleanUpDelay) {
+        Config config = createConfig();
+        config.setMinCleanUpDelay(minCleanUpDelay);
+        config.setMaxCleanUpDelay(maxCleanUpDelay);
+        return Redisson.create(config);
+    }
+
+    @Test
+    public void testExpiredListenerInOtherClient() {
+        RedissonClient listenerClient = createClient(3600, 3600);
+        RedissonClient evictingClient = createClient(1, 2);
+        try {
+            List<Integer> expired = Collections.synchronizedList(new ArrayList<>());
+            listenerClient.<Integer>getSetCache("expiredOtherClient")
+                    .addListener((SetExpiredListener<Integer>) expired::add);
+
+            RSetCache<Integer> set = evictingClient.getSetCache("expiredOtherClient");
+            set.add(1, 1, TimeUnit.SECONDS);
+            set.add(2, 1, TimeUnit.SECONDS);
+            set.add(3);
+
+            Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> expired.size() == 2);
+            Awaitility.await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(5))
+                    .until(() -> expired.size() == 2);
+            assertThat(expired).containsExactlyInAnyOrder(1, 2);
+        } finally {
+            listenerClient.shutdown();
+            evictingClient.shutdown();
+        }
+    }
+
+    @Test
+    public void testEvictionRunIsNotSkipped() throws InterruptedException, ExecutionException {
+        SetCacheEvictionTask task = new SetCacheEvictionTask("evictNoSkip", "evictNoSkipChannel",
+                ((Redisson) redisson).getCommandExecutor(), "publish");
+        for (int i = 0; i < 2; i++) {
+            CompletionStage<Integer> run = Reflect.on(task).call("execute").get();
+            assertThat(run.toCompletableFuture().get()).isZero();
+        }
+    }
+
+    @Test
+    public void testEvictionPublishesNothingOnReadonlyReplica() {
+        try (Network network = Network.newNetwork();
+             GenericContainer<?> master = createContainer()
+                     .withNetwork(network).withNetworkAliases("master");
+             GenericContainer<?> replica = createContainer("--replicaof", "master", "6379")
+                     .withNetwork(network)) {
+            master.start();
+            replica.start();
+
+            RedissonClient masterClient = Redisson.create(createConfig(master));
+            Config replicaConfig = createConfig(replica);
+            replicaConfig.useSingleServer().setRetryAttempts(0);
+            RedissonClient replicaClient = Redisson.create(replicaConfig);
+            try {
+                String name = "evictReadonlyReplica";
+                // seeded as raw members so the master client schedules no eviction of its own
+                masterClient.getScoredSortedSet(name, StringCodec.INSTANCE).add(System.currentTimeMillis() - 1000, "a");
+                masterClient.getScoredSortedSet(name, StringCodec.INSTANCE).add(System.currentTimeMillis() - 1000, "b");
+                Awaitility.await().atMost(Duration.ofSeconds(10)).until(() ->
+                        replicaClient.getScoredSortedSet(name, StringCodec.INSTANCE).size() == 2);
+
+                List<String> received = Collections.synchronizedList(new ArrayList<>());
+                RedissonSetCache<String> set = (RedissonSetCache<String>) replicaClient.<String>getSetCache(name, StringCodec.INSTANCE);
+                set.addListener((SetExpiredListener<String>) received::add);
+
+                SetCacheEvictionTask task = new SetCacheEvictionTask(set.getRawName(), set.getExpiredChannelName(),
+                        ((Redisson) replicaClient).getCommandExecutor(), "publish");
+                CompletionStage<Integer> run = Reflect.on(task).call("execute").get();
+                ExecutionException e = Assertions.assertThrows(ExecutionException.class,
+                        () -> run.toCompletableFuture().get());
+                assertThat(e.getCause()).isInstanceOf(RedisReadonlyException.class);
+
+                Awaitility.await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(3))
+                        .until(received::isEmpty);
+                assertThat(masterClient.getScoredSortedSet(name, StringCodec.INSTANCE).size()).isEqualTo(2);
+            } finally {
+                replicaClient.shutdown();
+                masterClient.shutdown();
+            }
         }
     }
 }

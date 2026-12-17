@@ -927,6 +927,11 @@ public class RedisExecutor<V, R> {
         }
 
         MasterSlaveEntry entry = source.getEntry();
+        if (entry != null && !ignoreRedirect) {
+            // broadcast commands pin one entry per master; following replacedBy on scale-in
+            // would send a second copy to a master that already has its own copy
+            entry = resolveReplacedEntry(entry);
+        }
         if (source.getRedisClient() != null) {
             entry = connectionManager.getEntry(source.getRedisClient());
         }
@@ -936,6 +941,21 @@ public class RedisExecutor<V, R> {
             } else {
                 entry = connectionManager.getWriteEntry(source.getSlot());
             }
+        }
+        return entry;
+    }
+
+    /**
+     * A pinned entry can be replaced by a new one during cluster topology refresh
+     * while the command is being retried. Without following the replacement chain,
+     * retries keep using the old entry whose client has already been shut down,
+     * so every retry fails with a misleading "RedisClient is shutdown" error.
+     */
+    static MasterSlaveEntry resolveReplacedEntry(MasterSlaveEntry entry) {
+        MasterSlaveEntry replacedBy = entry.getReplacedBy();
+        while (replacedBy != null) {
+            entry = replacedBy;
+            replacedBy = entry.getReplacedBy();
         }
         return entry;
     }
