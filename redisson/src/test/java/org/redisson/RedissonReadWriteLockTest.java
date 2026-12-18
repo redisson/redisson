@@ -121,6 +121,29 @@ public class RedissonReadWriteLockTest extends BaseConcurrentTest {
     }
 
     @Test
+    public void testIsLockedAsync() throws InterruptedException, ExecutionException {
+        RReadWriteLock readWriteLock = redisson.getReadWriteLock("TEST");
+        RLock writeLock = readWriteLock.writeLock();
+        RLock readLock = readWriteLock.readLock();
+
+        readLock.lock();
+        assertThat(readLock.isLockedAsync().get()).isTrue();
+        assertThat(writeLock.isLockedAsync().get()).isFalse();
+        readLock.unlock();
+
+        writeLock.lock();
+        assertThat(writeLock.isLockedAsync().get()).isTrue();
+        assertThat(readLock.isLockedAsync().get()).isFalse();
+        assertThat(readLock.tryLock(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(readLock.isLockedAsync().get()).isTrue();
+        readLock.unlock();
+        writeLock.unlock();
+
+        assertThat(readLock.isLockedAsync().get()).isFalse();
+        assertThat(writeLock.isLockedAsync().get()).isFalse();
+    }
+
+    @Test
     public void testReadLockExpirationRenewal() throws InterruptedException {
         int threadCount = 50;
 
