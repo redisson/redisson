@@ -224,13 +224,13 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<List<ScoredEntry<V>>> pollFirstEntriesAsync(Duration duration, int count) {
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZMPOP_ENTRIES,
-                duration.getSeconds(), 1, getRawName(), "MIN", "COUNT", count);
+                toTimeoutSeconds(duration), 1, getRawName(), "MIN", "COUNT", count);
     }
 
     @Override
     public RFuture<List<ScoredEntry<V>>> pollLastEntriesAsync(Duration duration, int count) {
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZMPOP_ENTRIES,
-                duration.getSeconds(), 1, getRawName(), "MAX", "COUNT", count);
+                toTimeoutSeconds(duration), 1, getRawName(), "MAX", "COUNT", count);
     }
 
     @Override
@@ -317,7 +317,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
 
     @Override
     public RFuture<V> pollFirstAsync(Duration duration) {
-        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZPOPMIN_VALUE, getRawName(), duration.getSeconds());
+        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZPOPMIN_VALUE, getRawName(), toTimeoutSeconds(duration));
     }
 
     @Override
@@ -338,7 +338,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<List<V>> pollFirstFromAnyAsync(Duration duration, int count, String... queueNames) {
         List<Object> params = new ArrayList<>();
-        params.add(duration.getSeconds());
+        params.add(toTimeoutSeconds(duration));
         params.add(queueNames.length + 1);
         params.add(getRawName());
         params.addAll(map(queueNames));
@@ -390,7 +390,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<Map<String, Map<V, Double>>> pollFirstEntriesFromAnyAsync(Duration duration, int count, String... queueNames) {
         List<Object> params = new ArrayList<>();
-        params.add(duration.getSeconds());
+        params.add(toTimeoutSeconds(duration));
         params.add(queueNames.length + 1);
         params.add(getRawName());
         params.addAll(map(queueNames));
@@ -418,7 +418,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<List<V>> pollLastFromAnyAsync(Duration duration, int count, String... queueNames) {
         List<Object> params = new ArrayList<>();
-        params.add(duration.getSeconds());
+        params.add(toTimeoutSeconds(duration));
         params.add(queueNames.length + 1);
         params.add(getRawName());
         params.addAll(map(queueNames));
@@ -470,7 +470,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<Map<String, Map<V, Double>>> pollLastEntriesFromAnyAsync(Duration duration, int count, String... queueNames) {
         List<Object> params = new ArrayList<>();
-        params.add(duration.getSeconds());
+        params.add(toTimeoutSeconds(duration));
         params.add(queueNames.length + 1);
         params.add(getRawName());
         params.addAll(map(queueNames));
@@ -498,7 +498,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<List<V>> pollFirstAsync(Duration duration, int count) {
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZMPOP_SINGLE_LIST,
-                                    duration.getSeconds(), 1, getRawName(), "MIN", "COUNT", count);
+                                    toTimeoutSeconds(duration), 1, getRawName(), "MIN", "COUNT", count);
     }
 
     @Override
@@ -509,7 +509,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
     @Override
     public RFuture<List<V>> pollLastAsync(Duration duration, int count) {
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZMPOP_SINGLE_LIST,
-                duration.getSeconds(), 1, getRawName(), "MAX", "COUNT", count);
+                toTimeoutSeconds(duration), 1, getRawName(), "MAX", "COUNT", count);
     }
 
     @Override
@@ -519,7 +519,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
 
     @Override
     public RFuture<V> pollLastAsync(Duration duration) {
-        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZPOPMAX_VALUE, getRawName(), duration.getSeconds());
+        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BZPOPMAX_VALUE, getRawName(), toTimeoutSeconds(duration));
     }
 
     @Override
