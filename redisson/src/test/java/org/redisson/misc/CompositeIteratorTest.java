@@ -114,6 +114,22 @@ public class CompositeIteratorTest {
 	}
 
 	@Test
+    public void testRemoveAfterHasNextAdvancesToNextIterator() {
+        List<Integer> first = new ArrayList<>(Collections.singletonList(1));
+        List<Integer> second = new ArrayList<>(Collections.singletonList(2));
+        Iterator<Integer> iterator = new CompositeIterable<>(first, second).iterator();
+
+        assertThat(iterator.next()).isEqualTo(1);
+        assertThat(iterator.hasNext()).isTrue();
+        iterator.remove();
+
+        assertThat(first).isEmpty();
+        assertThat(second).containsExactly(2);
+        Assertions.assertThrows(IllegalStateException.class, iterator::remove);
+        assertThat(iterator.next()).isEqualTo(2);
+    }
+
+    @Test
     public void testPartialIterationWithTwo(){
         List<Integer> list1 = new ArrayList<Integer>();
         list1.add(1);
