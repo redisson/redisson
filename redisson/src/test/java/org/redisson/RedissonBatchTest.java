@@ -43,7 +43,9 @@ import org.redisson.cluster.ClusterNodeInfo;
 import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.command.BatchPromise;
 import org.redisson.config.Config;
+import org.redisson.config.Protocol;
 import org.redisson.config.SubscriptionMode;
+import org.redisson.connection.MasterSlaveEntry;
 import org.testcontainers.containers.ContainerState;
 import org.testcontainers.containers.GenericContainer;
 
@@ -962,6 +964,82 @@ public class RedissonBatchTest extends RedisDockerTest {
             assertThat(fragmentedBytes.get()).isPositive();
             assertThat(client.getBucket("fragmented:key", StringCodec.INSTANCE).get()).isEqualTo("value");
             assertThat(client.getAtomicLong("fragmented:counter").get()).isEqualTo(42);
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    @Timeout(15)
+    public void testPushMessageBetweenReplies(boolean skipResult, boolean fragmented) throws Exception {
+        AtomicBoolean fragmentReplies = new AtomicBoolean();
+        AtomicInteger fragmentedBytes = new AtomicInteger();
+        Config config = createConfig();
+        config.setProtocol(Protocol.RESP3);
+        config.useSingleServer()
+                .setConnectionMinimumIdleSize(1)
+                .setConnectionPoolSize(1)
+                .setRetryAttempts(0);
+        config.setNettyHook(new DefaultNettyHook() {
+            @Override
+            public void afterChannelInitialization(Channel channel) {
+                if (channel.pipeline().get(CommandsQueue.class) == null) {
+                    return;
+                }
+                channel.pipeline().addBefore(channel.pipeline().context(CommandDecoder.class).name(),
+                        "fragment-batch-replies", new ChannelInboundHandlerAdapter() {
+                            @Override
+                            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                if (!fragmentReplies.get() || !(msg instanceof ByteBuf)) {
+                                    ctx.fireChannelRead(msg);
+                                    return;
+                                }
+                                ByteBuf replies = (ByteBuf) msg;
+                                try {
+                                    while (replies.isReadable()) {
+                                        fragmentedBytes.incrementAndGet();
+                                        ctx.fireChannelRead(replies.readRetainedSlice(1));
+                                    }
+                                } finally {
+                                    replies.release();
+                                }
+                            }
+                        });
+            }
+        });
+        String key = "push:" + skipResult + ":" + fragmented;
+        RedissonClient client = Redisson.create(config);
+        try {
+            // the only command connection of the client tracks the key
+            MasterSlaveEntry entry = ((Redisson) client).getCommandExecutor().getConnectionManager().getEntrySet().iterator().next();
+            RedisConnection connection = entry.connectionWriteOp(RedisCommands.CLIENT_TRACKING).get(5, TimeUnit.SECONDS);
+            connection.sync(RedisCommands.CLIENT_TRACKING, "ON");
+            entry.releaseWrite(connection);
+            client.getBucket(key, StringCodec.INSTANCE).get();
+
+            fragmentReplies.set(fragmented);
+            BatchOptions options = BatchOptions.defaults();
+            if (skipResult) {
+                options.skipResult();
+            }
+            // Redis invalidates the key right after it's set, also while replies are off:
+            // the push message stands between the replies of the batch or before the reply which follows it
+            RBatch batch = client.createBatch(options);
+            batch.getBucket(key, StringCodec.INSTANCE).setAsync("1");
+            batch.getBucket(key, StringCodec.INSTANCE).getAsync();
+            batch.getAtomicLong(key + ":counter").incrementAndGetAsync();
+            CompletableFuture<? extends BatchResult<?>> executed = batch.executeAsync().toCompletableFuture();
+            // sent over the same connection before the replies of the batch are read
+            RFuture<Long> counter = client.getAtomicLong(key + ":counter").incrementAndGetAsync();
+
+            BatchResult<?> result = executed.get(5, TimeUnit.SECONDS);
+            if (!skipResult) {
+                assertThat((List<Object>) result.getResponses()).containsExactly(null, "1", 1L);
+            }
+            assertThat(counter.toCompletableFuture().get(5, TimeUnit.SECONDS)).isEqualTo(2);
+            assertThat(client.getBucket(key, StringCodec.INSTANCE).get()).isEqualTo("1");
+            assertThat(fragmentedBytes.get() > 0).isEqualTo(fragmented);
         } finally {
             client.shutdown();
         }

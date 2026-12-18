@@ -72,6 +72,11 @@ public class CommandPubSubDecoder extends CommandDecoder {
     }
 
     @Override
+    protected boolean isPushMessage(ByteBuf in) {
+        return false;
+    }
+
+    @Override
     protected void sendNext(Channel channel) {
         CommandsQueuePubSub handler = channel.pipeline().get(CommandsQueuePubSub.class);
         if (handler != null) {

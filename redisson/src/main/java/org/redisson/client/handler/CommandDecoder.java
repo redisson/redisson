@@ -80,6 +80,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
 
     @Override
     protected final void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        if (isPushMessage(in)) {
+            skipDecode(in);
+            return;
+        }
+
         QueueCommandHolder holder = getCommand(ctx);
         QueueCommand data = null;
         if (holder != null) {
@@ -92,6 +97,10 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         
         if (data == null) {
             while (in.writerIndex() > in.readerIndex()) {
+                // leave it to the next call, which skips it
+                if (isPushMessage(in)) {
+                    return;
+                }
                 int endIndex = skipCommand(in);
 
                 try {
@@ -131,6 +140,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         in.markReaderIndex();
         // The same walk as in decodeCommandBatch(), so that both read the same replies.
         for (int i = 0; i < data.getCommands().size(); i = nextReplyIndex(data, repliesOff, i)) {
+            // push messages between the replies aren't replies of the batch
+            skipPushMessages(in);
             skipDecode(in);
         }
         int endIndex = in.readerIndex();
@@ -181,6 +192,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             for (int i = 0; i < offIndex; i++) {
                 skipDecode(in); // the reply of ASKING, which is sent before CLIENT REPLY OFF
             }
+            // a push message after the reply of ASKING; decode() has taken those before the first reply
+            skipPushMessages(in);
             // A rejected CLIENT REPLY OFF leaves replies enabled for every command.
             if (in.getByte(in.readerIndex()) == '-') {
                 return false;
@@ -190,6 +203,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
 
             skipDecode(in); // CLIENT REPLY OFF's QUEUED reply
+            skipPushMessages(in);
             if (in.readByte() != '*') {
                 return false; // EXEC failed without executing CLIENT REPLY OFF.
             }
@@ -197,6 +211,23 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             return readLong(in) > 0;
         } finally {
             in.readerIndex(startIndex);
+        }
+    }
+
+    /**
+     * Returns whether the next message is a RESP3 push message that this decoder handles apart from replies.
+     *
+     * @param in buffer
+     * @return <code>true</code> if the next message is a push message
+     */
+    protected boolean isPushMessage(ByteBuf in) {
+        return in.writerIndex() > in.readerIndex()
+                && in.getByte(in.readerIndex()) == '>';
+    }
+
+    private void skipPushMessages(ByteBuf in) throws IOException {
+        while (isPushMessage(in)) {
+            skipDecode(in);
         }
     }
 
@@ -280,7 +311,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
         } else {
             try {
-                while (in.writerIndex() > in.readerIndex()) {
+                while (in.writerIndex() > in.readerIndex() && !isPushMessage(in)) {
                     decode(in, null, null, channel, false, null, 0, state);
                 }
                 sendNext(channel);
@@ -310,6 +341,9 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         // skipBatchCommand() waited for every reply of the batch, so one pass reads them all.
         for (int i = 0; i < commands.size(); i = nextReplyIndex(commandBatch, repliesOff, i)) {
             CommandData<Object, Object> commandData = null;
+
+            // a push message between two replies of the batch answers no command
+            skipPushMessages(in);
 
             int endIndex = skipCommand(in);
             try {
