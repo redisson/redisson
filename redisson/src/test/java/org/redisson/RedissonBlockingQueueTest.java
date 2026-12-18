@@ -93,6 +93,19 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         queue.poll(500, TimeUnit.MILLISECONDS);
         queue.poll(10, TimeUnit.MICROSECONDS);
     }
+
+    @Test
+    public void testShortPollFromAnyDuration() {
+        RBlockingQueue<Integer> queue = redisson.getBlockingQueue("queue");
+        Duration timeout = Duration.ofMillis(500);
+
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(queue.pollFirstFromAny(timeout, 2)).isNull();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(queue.pollLastFromAny(timeout, 2)).isNull();
+        });
+    }
     
     @Test
     public void testPollReattach() throws InterruptedException {

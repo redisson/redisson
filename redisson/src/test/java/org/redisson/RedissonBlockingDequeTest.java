@@ -81,6 +81,17 @@ public class RedissonBlockingDequeTest extends RedisDockerTest {
         queue.pollLastAsync(500, TimeUnit.MILLISECONDS);
         queue.pollFirstAsync(10, TimeUnit.MICROSECONDS);
     }
+
+    @Test
+    public void testShortMoveDuration() {
+        RBlockingDeque<Integer> deque1 = redisson.getBlockingDeque("deque1");
+        RBlockingDeque<Integer> deque2 = redisson.getBlockingDeque("deque2");
+
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            Integer r = deque1.move(Duration.ofMillis(500), DequeMoveArgs.pollFirst().addLastTo(deque2.getName()));
+            assertThat(r).isNull();
+        });
+    }
     
     @Test
     public void testPollLastFromAny() throws InterruptedException {
