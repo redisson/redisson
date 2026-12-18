@@ -22,10 +22,12 @@ import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.client.protocol.RedisStrictCommand;
 import org.redisson.command.CommandAsyncExecutor;
+import org.redisson.misc.CompletableFutureWrapper;
 import org.redisson.pubsub.LockPubSub;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 
@@ -139,9 +141,14 @@ public class RedissonWriteLock extends RedissonLock implements RLock {
 
     @Override
     public boolean isLocked() {
+        return get(isLockedAsync());
+    }
+
+    @Override
+    public RFuture<Boolean> isLockedAsync() {
         RFuture<String> future = commandExecutor.writeAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.HGET, getRawName(), "mode");
-        String res = get(future);
-        return "write".equals(res);
+        CompletionStage<Boolean> f = future.thenApply(res -> "write".equals(res));
+        return new CompletableFutureWrapper<>(f);
     }
 
     @Override

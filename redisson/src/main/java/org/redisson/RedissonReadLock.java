@@ -182,15 +182,18 @@ public class RedissonReadLock extends RedissonLock implements RLock {
 
     @Override
     public boolean isLocked() {
-        RFuture<Boolean> future = commandExecutor.evalWriteAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
+        return get(isLockedAsync());
+    }
+
+    @Override
+    public RFuture<Boolean> isLockedAsync() {
+        return commandExecutor.evalWriteAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
           "local mode = redis.call('hget', KEYS[1], 'mode'); " +
                 "if (mode == 'read') or (mode == 'write' and redis.call('hlen', KEYS[1]) > 2) then " +
                     "return 1; " +
                 "end; " +
                 "return 0; ",
                 Arrays.asList(getRawName()));
-
-        return get(future);
     }
 
     @Override

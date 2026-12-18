@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.redisson.api.DeletedObjectListener;
 import org.redisson.api.ExpiredObjectListener;
 import org.redisson.api.RLockReactive;
+import org.redisson.api.RReadWriteLockReactive;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
@@ -40,6 +41,24 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
                 .hasRootCauseInstanceOf(TimeoutException.class);
 
         await().atMost(5, TimeUnit.SECONDS).until(() -> !sync(l1.isLocked()) && !sync(l2.isLocked()));
+    }
+
+    @Test
+    public void testReadWriteLockIsLocked() {
+        RReadWriteLockReactive rw = redisson.getReadWriteLock("rwlock");
+        RLockReactive readLock = rw.readLock();
+        RLockReactive writeLock = rw.writeLock();
+        long threadId = 1;
+
+        sync(readLock.lock(threadId));
+        assertThat(sync(readLock.isLocked())).isTrue();
+        assertThat(sync(writeLock.isLocked())).isFalse();
+        sync(readLock.unlock(threadId));
+
+        sync(writeLock.lock(threadId));
+        assertThat(sync(writeLock.isLocked())).isTrue();
+        assertThat(sync(readLock.isLocked())).isFalse();
+        sync(writeLock.unlock(threadId));
     }
 
     @Test
