@@ -16,12 +16,21 @@
 package org.redisson.spring.cache;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.map.event.MapEntryListener;
+import org.yaml.snakeyaml.composer.ComposerException;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  *
@@ -55,6 +64,31 @@ public class CacheConfigSupportTest {
         assertThat(config.getTTL()).isEqualTo(1450000);
         assertThat(config.getMaxIdleTime()).isEqualTo(721000);
         assertThat(config.getMaxSize()).isEqualTo(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "UTF-16BE", "UTF-16LE"})
+    void testFromYAMLWithByteOrderMark(String encoding, @TempDir Path tempDir) throws IOException {
+        byte[] yaml = "\ufeffcaf\u00e9:\n  ttl: 4500\n".getBytes(Charset.forName(encoding));
+        Path file = Files.write(tempDir.resolve("cache.yaml"), yaml);
+
+        Map<String, CacheConfig> fromStream = cacheConfigSupport.fromYAML(new ByteArrayInputStream(yaml));
+        Map<String, CacheConfig> fromUrl = cacheConfigSupport.fromYAML(file.toUri().toURL());
+
+        assertThat(fromStream).containsOnlyKeys("caf\u00e9");
+        assertThat(fromStream.get("caf\u00e9").getTTL()).isEqualTo(4500);
+        assertThat(fromUrl).containsOnlyKeys("caf\u00e9");
+        assertThat(fromUrl.get("caf\u00e9").getTTL()).isEqualTo(4500);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"java.lang.StringBuilder", "java.util.AbstractMap$SimpleEntry"})
+    void testFromYAMLRejectsUnrelatedClass(String className) {
+        String yaml = "testMap: !<" + className + "> {}";
+
+        assertThatThrownBy(() -> cacheConfigSupport.fromYAML(yaml))
+                .isInstanceOf(ComposerException.class)
+                .hasMessageContaining("Global tag is not allowed");
     }
 
     @Test
