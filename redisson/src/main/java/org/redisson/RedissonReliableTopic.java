@@ -119,7 +119,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
     public RFuture<Void> removeAllListenersAsync() {
         return lock.execute(() -> {
             listeners.clear();
-            return removeSubscriber();
+            return removeSubscriber(false);
         });
     }
 
@@ -161,7 +161,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         });
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                removeListenerAsync(id);
+                removeListeners(true, id);
             }
         });
         return new CompletableFutureWrapper<>(result);
@@ -171,13 +171,14 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         String subscriberId = getServiceManager().generateId();
         RFuture<Void> addFuture = commandExecutor.evalWriteNoRetryAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
                 "redis.call('zadd', KEYS[2], ARGV[3], ARGV[2]); "
-                + "local result = redis.pcall('xgroup', 'create', KEYS[1], ARGV[2], ARGV[1], 'MKSTREAM'); "
+                + "local result = redis.pcall(ARGV[4], 'create', KEYS[1], ARGV[2], ARGV[1], 'MKSTREAM'); "
                 + "if result.err then "
                     + "redis.call('zrem', KEYS[2], ARGV[2]); "
                     + "return result; "
                 + "end;",
                 Arrays.asList(getRawName(), timeoutName),
-                StreamMessageId.ALL, subscriberId, System.currentTimeMillis() + getServiceManager().getCfg().getReliableTopicWatchdogTimeout());
+                StreamMessageId.ALL, subscriberId, System.currentTimeMillis() + getServiceManager().getCfg().getReliableTopicWatchdogTimeout(),
+                getServiceManager().getCommandMapper().map("xgroup"));
 
         listeners.put(listenerId, entry);
         long epoch = subscriptionEpoch.incrementAndGet();
@@ -198,7 +199,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                     listeners.clear();
                 }
             });
-            destroyGroup(subscriberId);
+            cleanupRegistration(subscriberId);
         });
     }
 
@@ -380,16 +381,20 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
 
     @Override
     public RFuture<Void> removeListenerAsync(String... listenerIds) {
+        return removeListeners(false, listenerIds);
+    }
+
+    private RFuture<Void> removeListeners(boolean cancelledAdd, String... listenerIds) {
         return lock.execute(() -> {
             listeners.keySet().removeAll(Arrays.asList(listenerIds));
             if (listeners.isEmpty()) {
-                return removeSubscriber();
+                return removeSubscriber(cancelledAdd);
             }
             return CompletableFutureWrapper.completedNull();
         });
     }
 
-    private RFuture<Void> removeSubscriber() {
+    private RFuture<Void> removeSubscriber(boolean cancelledAdd) {
         if (!subscribed.compareAndSet(true, false)) {
             return CompletableFutureWrapper.completedNull();
         }
@@ -404,11 +409,24 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
         }
 
         CompletableFuture<Void> result = new CompletableFuture<>();
-        commandExecutor.transfer(registration.thenCompose(this::destroyGroup), result);
+        CompletionStage<Void> removal = registration.thenCompose(id -> {
+            if (cancelledAdd || result.isCancelled()) {
+                return cleanupRegistration(id);
+            }
+            return destroyGroup(id);
+        });
+        commandExecutor.transfer(removal, result);
         return new CompletableFutureWrapper<>(result);
     }
 
     private RFuture<Void> destroyGroup(String subscriberId) {
+        return commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
+                "redis.call('xgroup', 'destroy', KEYS[1], ARGV[1]); "
+                      + "redis.call('zrem', KEYS[2], ARGV[1]); ",
+                Arrays.asList(getRawName(), timeoutName), subscriberId);
+    }
+
+    private RFuture<Void> cleanupRegistration(String subscriberId) {
         RFuture<Void> result = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.EVAL_VOID,
                 "if redis.call('type', KEYS[1]).ok == 'stream' then "
                     + "redis.call('xgroup', 'destroy', KEYS[1], ARGV[1]); "
