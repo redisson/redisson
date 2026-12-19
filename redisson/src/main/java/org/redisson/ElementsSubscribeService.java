@@ -20,9 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -83,7 +81,7 @@ public class ElementsSubscribeService {
 
         f.whenComplete((r, e) -> {
             if (e != null) {
-                if (isCancelled(e) || !subscribeListeners.containsKey(listenerId)
+                if (!subscribeListeners.containsKey(listenerId)
                         || serviceManager.isShuttingDown(e)) {
                     return;
                 }
@@ -110,9 +108,12 @@ public class ElementsSubscribeService {
 
         f.thenCompose(consumer).whenComplete((r, ex) -> {
             if (ex != null) {
-                // unsubscribe() cancels the pending poll: that is a normal,
-                // caller-requested stop, not a failure to log or retry
-                if (isCancelled(ex) || !subscribeListeners.containsKey(listenerId)
+                // unsubscribe() removes the listener and cancels the pending poll:
+                // that is a normal, caller-requested stop, not a failure to log or
+                // retry. Decide by registration state, not by exception type, so a
+                // CancellationException from the consumer itself is still logged
+                // and retried like any other consumer failure.
+                if (!subscribeListeners.containsKey(listenerId)
                         || serviceManager.isShuttingDown(ex)) {
                     return;
                 }
@@ -128,11 +129,5 @@ public class ElementsSubscribeService {
         });
     }
 
-    private static boolean isCancelled(Throwable e) {
-        while (e instanceof CompletionException && e.getCause() != null) {
-            e = e.getCause();
-        }
-        return e instanceof CancellationException;
-    }
 
 }
