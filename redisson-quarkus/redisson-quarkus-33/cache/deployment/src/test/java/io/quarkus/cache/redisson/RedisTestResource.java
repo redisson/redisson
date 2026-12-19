@@ -7,6 +7,10 @@ import org.testcontainers.utility.DockerImageName;
 
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
 
+/**
+ * Quarkus starts this resource once for all the test classes of a run and stops it after the last one, so the
+ * classes share one Redis: each keeps to cache names of its own.
+ */
 public class RedisTestResource implements QuarkusTestResourceLifecycleManager {
 
     static GenericContainer<?> server = new GenericContainer<>(
@@ -16,7 +20,7 @@ public class RedisTestResource implements QuarkusTestResourceLifecycleManager {
     @Override
     public Map<String, String> start() {
         server.start();
-        return Map.of("quarkus.redis.tr", getEndpoint());
+        return Map.of("quarkus.redisson.single-server-config.address", getEndpoint());
     }
 
     @Override

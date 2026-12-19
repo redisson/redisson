@@ -1,5 +1,10 @@
 package org.redisson;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.resolver.AddressResolverGroup;
@@ -18,6 +23,7 @@ import org.redisson.api.redisnode.RedisCluster;
 import org.redisson.api.redisnode.RedisClusterMaster;
 import org.redisson.api.redisnode.RedisClusterSlave;
 import org.redisson.api.redisnode.RedisNodes;
+import org.redisson.client.DefaultNettyHook;
 import org.redisson.client.RedisClient;
 import org.redisson.client.RedisClientConfig;
 import org.redisson.client.RedisConnection;
@@ -37,6 +43,7 @@ import org.testcontainers.containers.GenericContainer;
 
 import java.io.Serializable;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -44,6 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -559,6 +567,62 @@ public class RedissonTopicTest extends RedisDockerTest {
         assertThat(messageRecieved.await(5, TimeUnit.SECONDS)).isTrue();
 
         topic1.removeAllListeners();
+    }
+
+    @Test
+    public void testRemoveLastListenerAfterPublish() throws InterruptedException {
+        checkRemoveLastListenerAfterPublish("topic-drain", false);
+    }
+
+    @Test
+    public void testRemoveLastListenerInstanceAfterPublish() throws InterruptedException {
+        checkRemoveLastListenerAfterPublish("topic-drain-instance", true);
+    }
+
+    private void checkRemoveLastListenerAfterPublish(String name, boolean byInstance) throws InterruptedException {
+        RTopic topic = redisson.getTopic(name);
+        List<String> messages = new CopyOnWriteArrayList<>();
+        CountDownLatch first = new CountDownLatch(1);
+        MessageListener<String> listener = (channel, msg) -> {
+            if (messages.isEmpty()) {
+                first.countDown();
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(300));
+            }
+            messages.add(msg);
+        };
+        int id = topic.addListener(String.class, listener);
+        List<String> published = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            published.add("m" + i);
+            topic.publish("m" + i);
+        }
+        assertThat(first.await(5, TimeUnit.SECONDS)).isTrue();
+
+        if (byInstance) {
+            topic.removeListener(listener);
+        } else {
+            topic.removeListener(id);
+        }
+
+        assertThat(messages).containsExactlyElementsOf(published);
+        assertThat(topic.publish("after")).isZero();
+    }
+
+    @Test
+    public void testRemoveLastStatusListener() {
+        RTopic topic = redisson.getTopic("topic-status");
+        AtomicInteger unsubscribed = new AtomicInteger();
+        int id = topic.addListener(new BaseStatusListener() {
+            @Override
+            public void onUnsubscribe(String channel) {
+                unsubscribed.incrementAndGet();
+            }
+        });
+
+        topic.removeListener(id);
+
+        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(1))
+                .untilAsserted(() -> assertThat(unsubscribed).hasValue(0));
     }
 
     @Test
@@ -1598,4 +1662,48 @@ public class RedissonTopicTest extends RedisDockerTest {
         }
     }
 
+    @Test
+    public void testListenerIsNotLeftBehindAfterSubscriptionTimeout() throws Exception {
+        AtomicBoolean subscribeSent = new AtomicBoolean();
+        Config config = createConfig();
+        config.useSingleServer().setSubscriptionTimeout(300);
+        // SUBSCRIBE is sent a second late, so the subscription timeout ends while it is on its way
+        config.setNettyHook(new DefaultNettyHook() {
+            @Override
+            public void afterChannelInitialization(Channel channel) {
+                channel.pipeline().addFirst(new ChannelOutboundHandlerAdapter() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                        if (msg instanceof ByteBuf
+                                && ((ByteBuf) msg).toString(StandardCharsets.UTF_8).contains("\r\nSUBSCRIBE\r\n")) {
+                            ctx.executor().schedule(() -> {
+                                ctx.writeAndFlush(msg, promise);
+                                subscribeSent.set(true);
+                            }, 1, TimeUnit.SECONDS);
+                            return;
+                        }
+                        super.write(ctx, msg, promise);
+                    }
+                });
+            }
+        });
+        RedissonClient client = Redisson.create(config);
+        try {
+            AtomicInteger received = new AtomicInteger();
+            RTopic topic = client.getTopic("topic", StringCodec.INSTANCE);
+            RFuture<Integer> listener = topic.addListenerAsync(String.class, (channel, msg) -> received.incrementAndGet());
+            Assertions.assertThrows(ExecutionException.class, () -> listener.toCompletableFuture().get(3, TimeUnit.SECONDS));
+
+            // SUBSCRIBE is answered after addListener has failed: its listener is removed and the channel is unsubscribed
+            await().atMost(3, TimeUnit.SECONDS).untilTrue(subscribeSent);
+            RTopic sameTopic = redisson.getTopic("topic", StringCodec.INSTANCE);
+            await().pollDelay(Duration.ofMillis(500)).atMost(3, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertThat(sameTopic.countSubscribers()).isZero());
+            sameTopic.publish("msg");
+            Thread.sleep(300);
+            assertThat(received.get()).isZero();
+        } finally {
+            client.shutdown();
+        }
+    }
 }

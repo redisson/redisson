@@ -22,7 +22,7 @@ package org.redisson.client.handler;
  */
 public class State {
 
-    private int batchIndex;
+    private Throwable replyOffError;
 
     private int level = -1;
 
@@ -51,16 +51,17 @@ public class State {
         level--;
     }
     
-    public void setBatchIndex(int index) {
-        this.batchIndex = index;
+    public Throwable getReplyOffError() {
+        return replyOffError;
     }
-    public int getBatchIndex() {
-        return batchIndex;
+
+    public void setReplyOffError(Throwable replyOffError) {
+        this.replyOffError = replyOffError;
     }
 
     @Override
     public String toString() {
-        return "State [batchIndex=" + batchIndex + ", level=" + level + "]";
+        return "State [level=" + level + "]";
     }
 
 }

@@ -165,14 +165,37 @@ public class RedissonCountDownLatch extends RedissonObject implements RCountDown
             }
 
             long current = System.currentTimeMillis();
+            CompletableFuture<Boolean> result = new CompletableFuture<>();
+            AtomicReference<Timeout> futureRef = new AtomicReference<>();
             CompletableFuture<RedissonCountDownLatchEntry> subscribeFuture = subscribe();
-            pubSub.timeout(subscribeFuture, time.get());
-            return subscribeFuture.thenCompose(entry -> {
+            subscribeFuture.whenComplete((entry, ex) -> {
+                if (futureRef.get() != null) {
+                    futureRef.get().cancel();
+                }
+
+                if (ex != null) {
+                    result.completeExceptionally(ex);
+                    return;
+                }
+
                 long elapsed = System.currentTimeMillis() - current;
                 time.addAndGet(-elapsed);
 
-                return await(time, entry);
+                commandExecutor.transfer(await(time, entry), result);
             });
+            if (!subscribeFuture.isDone()) {
+                Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
+                    if (!subscribeFuture.isDone()) {
+                        LOGGER.debug("unable to subscribe for latch await, name: {}", getName());
+                        // The wait time is over before the subscription is made: the answer is false.
+                        // The subscription is stopped after the answer, so its cancel can't become the answer
+                        result.complete(false);
+                        subscribeFuture.cancel(false);
+                    }
+                }, time.get(), TimeUnit.MILLISECONDS);
+                futureRef.set(scheduledFuture);
+            }
+            return result;
         });
         return new CompletableFutureWrapper<>(f);
     }

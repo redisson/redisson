@@ -4,6 +4,7 @@ import io.reactivex.rxjava3.observers.TestObserver;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
@@ -12,12 +13,18 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.redisson.Redisson;
 import org.redisson.TestObject;
 import org.redisson.api.RScoredSortedSetRx;
+import org.redisson.api.RedissonClient;
+import org.redisson.api.scoredsortedset.ScoredSortedSetMoveArgs;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.ScoredEntry;
+import org.testcontainers.containers.GenericContainer;
 
 public class RedissonScoredSortedSetRxTest extends BaseRxTest {
 
@@ -373,6 +380,23 @@ public class RedissonScoredSortedSetRxTest extends BaseRxTest {
         Assertions.assertTrue(new Double(112.3).compareTo(res2) == 0);
         res2 = sync(set2.getScore(1));
         Assertions.assertTrue(new Double(112.3).compareTo(res2) == 0);
+    }
+
+    @Test
+    public void testMove() {
+        RScoredSortedSetRx<String> set = redisson.getScoredSortedSet("testMoveRx");
+        sync(set.add(1, "a"));
+        sync(set.add(2, "b"));
+        sync(set.add(3, "c"));
+
+        assertThat(sync(set.move(ScoredSortedSetMoveArgs.to("testMoveRxDest").scoreRange(2, true, 3, true).count(1))))
+                .containsExactly(new ScoredEntry<>(2D, "b"));
+        assertThat(sync(set.move(ScoredSortedSetMoveArgs.to("testMoveRxDest").values("c").ifExists())))
+                .isEmpty();
+        assertThat(sync(set.move(Duration.ofSeconds(1), ScoredSortedSetMoveArgs.to("testMoveRxDest").last().count(5))))
+                .containsExactly(new ScoredEntry<>(3D, "c"), new ScoredEntry<>(1D, "a"));
+        assertThat(sync(set.move(Duration.ofSeconds(1), ScoredSortedSetMoveArgs.to("testMoveRxDest").last())))
+                .isEmpty();
     }
 
 }

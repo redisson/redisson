@@ -40,4 +40,14 @@ public class ConstantDelay implements DelayStrategy {
     public Duration calcDelay(int attempt) {
         return delay;
     }
+
+    /**
+     * Returns the delay. {@link Config#toYAML()} writes it as {@code delay}, the key that
+     * {@link Config#fromYAML(String)} reads.
+     *
+     * @return the fixed delay duration
+     */
+    public Duration getDelay() {
+        return delay;
+    }
 }

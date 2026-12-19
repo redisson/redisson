@@ -1115,6 +1115,8 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                             + "end; "
                         + "end; "
 
+                        + "redis.call('zrem', KEYS[2], ARGV[2]); "
+                        + "redis.call('zrem', KEYS[3], ARGV[2]); "
                         + "local value = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
                         + "redis.call('hset', KEYS[1], ARGV[2], value); "
 
@@ -1264,6 +1266,9 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                 + "redis.call(ARGV[4], KEYS[5], msg); "
                             + "end;"
                         + "else "
+                            + "t = 0; "
+                            + "redis.call('zrem', KEYS[2], ARGV[2]); "
+                            + "redis.call('zrem', KEYS[3], ARGV[2]); "
                             + "newValue = ARGV[3]; "
                             + "if hasListeners ~= false then "
                                 + "local msg = struct.pack('Lc0Lc0', string.len(ARGV[2]), ARGV[2], string.len(ARGV[3]), ARGV[3]); "
@@ -3059,6 +3064,10 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "    end;" +
                         "end;" +
                         "" +
+                        "if exists == false then" +
+                        "    redis.call('zrem', KEYS[2], key);" +
+                        "    redis.call('zrem', KEYS[3], key);" +
+                        "end;" +
                         "local newvalue = struct.pack('dLc0', 0, string.len(value), value);" +
                         "redis.call('hset', KEYS[1], key, newvalue);" +
 
@@ -3169,6 +3178,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "else " +
                         "    redis.call('zrem', KEYS[2], key); " +
                         "end; " +
+                        "redis.call('zrem', KEYS[3], key); " +
                         "" +
                         "local newvalue = struct.pack('dLc0', 0, string.len(value), value);" +
                         "redis.call('hset', KEYS[1], key, newvalue);" +
@@ -3393,12 +3403,20 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                     osType = BaseEventCodec.OSType.HPNONSTOP;
                 }
                 topicCodec = new MapCacheEventCodec(codec, osType);
-            }).thenCompose(r -> {
-                return commandExecutor.writeAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.HSET_VOID, optionsName, "has-listeners", 1);
             });
         }
 
-        CompletionStage<Integer> f = osTypeFuture.thenCompose(osType -> {
+        CompletionStage<Void> hasListenersFuture = osTypeFuture.thenCompose(v -> {
+            RFuture<Boolean> existsFuture = commandExecutor.writeAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.HEXISTS, optionsName, "has-listeners");
+            return existsFuture.thenCompose(exists -> {
+                if (Boolean.TRUE.equals(exists)) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                return commandExecutor.writeAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.HSET_VOID, optionsName, "has-listeners", 1);
+            });
+        });
+
+        CompletionStage<Integer> f = hasListenersFuture.thenCompose(v -> {
             if (listener instanceof EntryRemovedListener) {
                 RTopic topic = getTopic(getRemovedChannelName());
                 return topic.addListenerAsync(List.class, (MessageListener<List<Object>>) (channel, msg) -> {
@@ -3538,6 +3556,11 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     @Override
     public RFuture<Boolean> deleteAsync() {
         return deleteAsync(getRawName(), timeoutSetName, idleSetName, lastAccessTimeSetName, optionsName);
+    }
+
+    @Override
+    protected RFuture<Boolean> blessKeysAsync(String subcommand, String... keys) {
+        return super.blessKeysAsync(subcommand, getRawName(), timeoutSetName, idleSetName, lastAccessTimeSetName, optionsName);
     }
 
     @Override

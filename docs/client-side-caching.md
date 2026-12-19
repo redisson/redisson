@@ -14,6 +14,16 @@ Available for [RBucket](data-and-services/objects.md/#object-holder), [RStream](
 
 RClientSideCaching object is stateful and each instance creates own cache.
 
+Objects created through `RClientSideCaching` read data from master nodes regardless of the [readMode](configuration.md) setting. Valkey or Redis sends an invalidation message only for the data read through a connection with client tracking enabled, and only the node which served the read sends it. `RClientSideCaching` enables client tracking on master nodes only, so data read from a slave node would stay in the cache after it has been changed.
+
+As a result:
+
+* Only data which isn't cached yet is read from a master node. Cached data is returned without a request to the server.
+* The `readMode` setting still applies to objects created through `RedissonClient`.
+* Data which isn't cached yet can't be read while its master node is unavailable, even if slave nodes are available.
+
+Changes made through other Redisson instances or other clients evict the cached data once the invalidation message arrives. The message is sent asynchronously, so a read operation executed right after such a change may still return the previous value.
+
 Code usage example:
 ```java
 RClientSideCaching csc = redisson.getClientSideCaching(ClientSideCachingOptions.defaults());
@@ -31,9 +41,12 @@ csc.destroy();
 
 ## Advanced implementation
 
-Native client side caching technique in the previous section is effective only on a per-object basis. Unfortunately, this is not sufficient for data structures like `Map` or `Hash`. Because the cache invalidation message doesn't contain any information about the invalidated entry and only includes the object name, it's impossible to evict a specific entry. As a result, only clearing the entire cache can help keep the client cache up to date. 
+Redisson provides its own client cache, aka `local cache`, for the structures listed below. Compared with the native implementation, it:
 
-To address this issue Redisson provides own client cache aka `local cache` implementations for the structures below:
+* **Invalidates per entry.** A native invalidation message contains only the object name, so a change of a single `Map` or `Hash` entry clears the whole object from the cache. Local cache evicts or updates only the changed entry.
+* **Reads from slave nodes.** Data which isn't cached yet is read according to the [readMode](configuration.md) setting, so slave nodes can take the read load and the data stays readable while its master node is unavailable. Invalidation messages come from the Redisson instance which changes the data, not from the node which served the read.
+
+Local cache is available for:
 
 * [Map](data-and-services/collections.md/#eviction-local-cache-and-data-partitioning)
 * [JSON Store](data-and-services/collections.md/#local-cache)

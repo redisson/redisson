@@ -16,8 +16,10 @@
 package org.redisson;
 
 import io.netty.util.Timeout;
+import org.redisson.RedissonSemaphoreEntry.PermitsListener;
 import org.redisson.api.RFuture;
 import org.redisson.api.RSemaphore;
+import org.redisson.client.RedisException;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisCommands;
@@ -73,17 +75,38 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             return;
         }
 
-        CompletableFuture<RedissonLockEntry> future = subscribe();
+        CompletableFuture<RedissonSemaphoreEntry> future = subscribe();
         semaphorePubSub.timeout(future);
-        RedissonLockEntry entry = commandExecutor.getInterrupted(future);
+        RedissonSemaphoreEntry entry;
+        try {
+            entry = commandExecutor.getInterrupted(future);
+        } catch (InterruptedException e) {
+            // getInterrupted() fails the future, and what a failed future holds of the subscription is given
+            // back when the subscription comes. If it came as the thread was interrupted, it is given up here
+            future.thenAccept(this::unsubscribe);
+            throw e;
+        }
+
+        boolean woken = false;
         try {
             while (true) {
                 if (tryAcquire(permits)) {
                     return;
                 }
 
-                entry.getLatch().acquire();
+                // woken, and fewer permits are free than this waiter wants: a waiter that wants fewer gets the wake-up
+                if (woken) {
+                    entry.wakeWaiterWantingLessThan(permits);
+                }
+
+                entry.awaitWakeUp(permits);
+                woken = true;
             }
+        } catch (RedisException e) {
+            if (woken && e.getCause() instanceof InterruptedException) {
+                entry.wakeWaiters(1);
+            }
+            throw e;
         } finally {
             unsubscribe(entry);
         }
@@ -112,7 +135,7 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 return;
             }
             
-            CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe();
+            CompletableFuture<RedissonSemaphoreEntry> subscribeFuture = subscribe();
             semaphorePubSub.timeout(subscribeFuture);
             subscribeFuture.whenComplete((r, e1) -> {
                 if (e1 != null) {
@@ -120,13 +143,15 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                     return;
                 }
 
-                acquireAsync(permits, r, result);
+                acquireAsync(permits, r, result, false);
             });
         });
         return new CompletableFutureWrapper<>(result);
     }
     
-    private void tryAcquireAsync(AtomicLong time, int permits, RedissonLockEntry entry, CompletableFuture<Boolean> result) {
+    // woken: a wake-up, from a listener or from the latch, started this attempt
+    private void tryAcquireAsync(AtomicLong time, int permits, RedissonSemaphoreEntry entry, CompletableFuture<Boolean> result,
+                                 boolean woken) {
         if (result.isDone()) {
             unsubscribe(entry);
             return;
@@ -155,6 +180,18 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 return;
             }
 
+            // woken, and fewer permits are free than this waiter wants: a waiter that wants fewer gets the wake-up,
+            // also when this one was cancelled meanwhile
+            if (woken) {
+                entry.wakeWaiterWantingLessThan(permits);
+            }
+
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
+            }
+
             long el = System.currentTimeMillis() - curr;
             time.addAndGet(-el);
             
@@ -167,21 +204,27 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             // waiting for message
             long current = System.currentTimeMillis();
             if (entry.getLatch().tryAcquire()) {
-                tryAcquireAsync(time, permits, entry, result);
+                tryAcquireAsync(time, permits, entry, result, true);
             } else {
                 AtomicBoolean executed = new AtomicBoolean();
                 AtomicReference<Timeout> futureRef = new AtomicReference<>();
-                Runnable listener = () -> {
+                // The listener is in the entry until it is polled or the timeout removes it, and only the
+                // one that took it out continues. A polled listener always continues then, also when the
+                // timeout has fired meanwhile: that timeout finds the listener gone and does nothing
+                PermitsListener listener = new PermitsListener(permits, () -> {
                     executed.set(true);
-                    if (futureRef.get() != null && !futureRef.get().cancel()) {
-                        entry.getLatch().release();
-                        return;
+                    if (futureRef.get() != null) {
+                        futureRef.get().cancel();
                     }
                     long elapsed = System.currentTimeMillis() - current;
                     time.addAndGet(-elapsed);
 
-                    tryAcquireAsync(time, permits, entry, result);
-                };
+                    tryAcquireAsync(time, permits, entry, result, true);
+                    // this waiter is done, so the wake-up goes to the next waiter
+                    if (result.isDone()) {
+                        entry.wakeWaiters(1);
+                    }
+                });
                 entry.addListener(listener);
 
                 long t = time.get();
@@ -191,7 +234,7 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                             long elapsed = System.currentTimeMillis() - current;
                             time.addAndGet(-elapsed);
 
-                            tryAcquireAsync(time, permits, entry, result);
+                            tryAcquireAsync(time, permits, entry, result, false);
                         }
                     }, t, TimeUnit.MILLISECONDS);
                     futureRef.set(scheduledFuture);
@@ -200,7 +243,8 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
         });
     }
     
-    private void acquireAsync(int permits, RedissonLockEntry entry, CompletableFuture<Void> result) {
+    // woken: a wake-up, from a listener or from the latch, started this attempt
+    private void acquireAsync(int permits, RedissonSemaphoreEntry entry, CompletableFuture<Void> result, boolean woken) {
         if (result.isDone()) {
             unsubscribe(entry);
             return;
@@ -221,13 +265,29 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 }
                 return;
             }
-            
+
+            // woken, and fewer permits are free than this waiter wants: a waiter that wants fewer gets the wake-up,
+            // also when this one was cancelled meanwhile
+            if (woken) {
+                entry.wakeWaiterWantingLessThan(permits);
+            }
+
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry);
+                return;
+            }
+
             if (entry.getLatch().tryAcquire()) {
-                acquireAsync(permits, entry, result);
+                acquireAsync(permits, entry, result, true);
             } else {
-                entry.addListener(() -> {
-                    acquireAsync(permits, entry, result);
-                });
+                entry.addListener(new PermitsListener(permits, () -> {
+                    acquireAsync(permits, entry, result, true);
+                    // this waiter is done, so the wake-up goes to the next waiter
+                    if (result.isDone()) {
+                        entry.wakeWaiters(1);
+                    }
+                }));
             }
         });
     }
@@ -239,7 +299,21 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
 
     @Override
     public boolean tryAcquire(int permits) {
-        return get(tryAcquireAsync(permits));
+        RFuture<Boolean> attempt = tryAcquireAsync(permits);
+        boolean answered = false;
+        try {
+            boolean acquired = get(new CompletableFutureWrapper<>(attempt.thenApply(reply -> reply)));
+            answered = true;
+            return acquired;
+        } finally {
+            if (!answered) {
+                attempt.thenAccept(acquired -> {
+                    if (acquired) {
+                        releaseAsync(permits);
+                    }
+                });
+            }
+        }
     }
     
     @Override
@@ -302,18 +376,23 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
         }
 
         current = System.currentTimeMillis();
-        CompletableFuture<RedissonLockEntry> future = subscribe();
-        RedissonLockEntry entry;
+        CompletableFuture<RedissonSemaphoreEntry> future = subscribe();
+        RedissonSemaphoreEntry entry;
         try {
             entry = future.get(time, TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
             LOGGER.error(e.getMessage(), e);
             return false;
         } catch (TimeoutException | CancellationException e) {
+            future.thenAccept(this::unsubscribe);
             LOGGER.debug("unable to subscribe for permits acquisition, permits: {}, name: {}", permits, getName());
             return false;
+        } catch (InterruptedException e) {
+            future.thenAccept(this::unsubscribe);
+            throw e;
         }
 
+        boolean woken = false;
         try {
             time -= System.currentTimeMillis() - current;
             if (time <= 0) {
@@ -328,6 +407,11 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                     return true;
                 }
 
+                // woken, and fewer permits are free than this waiter wants: a waiter that wants fewer gets the wake-up
+                if (woken) {
+                    entry.wakeWaiterWantingLessThan(permits);
+                }
+
                 time -= System.currentTimeMillis() - current;
                 if (time <= 0) {
                     LOGGER.debug("unable to acquire, permits: {}, name: {}", permits, getName());
@@ -338,14 +422,23 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                 current = System.currentTimeMillis();
 
                 LOGGER.debug("wait for acquisition, permits: {}, wait-time(ms): {}, name: {}", permits, time, getName());
-                entry.getLatch().tryAcquire(time, TimeUnit.MILLISECONDS);
+                woken = entry.awaitWakeUp(permits, time, TimeUnit.MILLISECONDS);
 
                 time -= System.currentTimeMillis() - current;
                 if (time <= 0) {
+                    // woken as its wait time ended: the wake-up goes to the next waiter
+                    if (woken) {
+                        entry.wakeWaiters(1);
+                    }
                     LOGGER.debug("unable to acquire, permits: {}, name: {}", permits, getName());
                     return false;
                 }
             }
+        } catch (RedisException e) {
+            if (woken && e.getCause() instanceof InterruptedException) {
+                entry.wakeWaiters(1);
+            }
+            throw e;
         } finally {
             unsubscribe(entry);
         }
@@ -385,9 +478,13 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
             }
 
             long current = System.currentTimeMillis();
-            CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe();
-            semaphorePubSub.timeout(subscribeFuture, time.get());
+            AtomicReference<Timeout> futureRef = new AtomicReference<>();
+            CompletableFuture<RedissonSemaphoreEntry> subscribeFuture = subscribe();
             subscribeFuture.whenComplete((r, ex) -> {
+                if (futureRef.get() != null) {
+                    futureRef.get().cancel();
+                }
+
                 if (ex != null) {
                     result.completeExceptionally(ex);
                     return;
@@ -402,8 +499,20 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
                     return;
                 }
 
-                tryAcquireAsync(time, permits, r, result);
+                tryAcquireAsync(time, permits, r, result, false);
             });
+            if (!subscribeFuture.isDone()) {
+                Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
+                    if (!subscribeFuture.isDone()) {
+                        LOGGER.debug("unable to subscribe for permits acquisition, permits: {}, name: {}", permits, getName());
+                        // The wait time is over before the subscription is made: the answer is false.
+                        // The subscription is stopped after the answer, so its cancel can't become the answer
+                        result.complete(false);
+                        subscribeFuture.cancel(false);
+                    }
+                }, time.get(), TimeUnit.MILLISECONDS);
+                futureRef.set(scheduledFuture);
+            }
         });
         return new CompletableFutureWrapper<>(result);
     }
@@ -418,11 +527,11 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
         return tryAcquireAsync(permits, Duration.ofMillis(unit.toMillis(waitTime)));
     }
 
-    private CompletableFuture<RedissonLockEntry> subscribe() {
+    private CompletableFuture<RedissonSemaphoreEntry> subscribe() {
         return semaphorePubSub.subscribe(getRawName(), getChannelName());
     }
 
-    private void unsubscribe(RedissonLockEntry entry) {
+    private void unsubscribe(RedissonSemaphoreEntry entry) {
         semaphorePubSub.unsubscribe(entry, getRawName(), getChannelName());
     }
 
@@ -562,6 +671,11 @@ public class RedissonSemaphore extends RedissonExpirable implements RSemaphore {
 
     @Override
     public RFuture<Boolean> trySetPermitsAsync(int permits, Duration timeToLive) {
+        if (timeToLive.toMillis() <= 0) {
+            throw new IllegalArgumentException("timeToLive must be at least 1 ms, was " + timeToLive
+                    + ". Use trySetPermits(int) for permanent permits.");
+        }
+
         RFuture<Boolean> future = commandExecutor.syncedEvalWithRetry(getRawName(), LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
                   "local value = redis.call('get', KEYS[1]); " +
                         "if (value == false) then "

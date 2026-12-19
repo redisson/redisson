@@ -95,6 +95,11 @@ public class RedissonSpringCacheTest extends RedisDockerTest {
         }
 
         @Cacheable(cacheNames = "testMap", key = "#p0")
+        public CompletableFuture<SampleObject> readAsync(String key) {
+            throw new IllegalStateException("Unexpected cache miss for " + key);
+        }
+
+        @Cacheable(cacheNames = "testMap", key = "#p0")
         public SampleObject readNull(String key) {
             return null;
         }
@@ -184,6 +189,15 @@ public class RedissonSpringCacheTest extends RedisDockerTest {
         SampleObject s = bean.read("object1");
         assertThat(s.getName()).isEqualTo("name1");
         assertThat(s.getValue()).isEqualTo("value1");
+    }
+
+    @ParameterizedTest
+    @MethodSource("data")
+    public void testAsyncCachedNull(Class<?> contextClass) {
+        SampleBean bean = contexts.get(contextClass).getBean(SampleBean.class);
+        String key = "async-cached-null";
+        bean.storeNull(key);
+        assertThat(bean.readAsync(key).join()).isNull();
     }
 
     @ParameterizedTest

@@ -109,7 +109,7 @@ public class RedissonCache implements Cache {
             addCacheMiss();
         } else {
             addCacheHit();
-            if (value.getClass().getName().equals(NullValue.class.getName())) {
+            if (isNullValue(value)) {
                 return null;
             }
             if (type != null && !type.isInstance(value)) {
@@ -172,8 +172,8 @@ public class RedissonCache implements Cache {
                 addCacheMiss();
             } else {
                 addCacheHit();
-                if (value.getClass().getName().equals(NullValue.class.getName())) {
-                    return null;
+                if (isNullValue(value)) {
+                    return NullValue.INSTANCE;
                 }
             }
             return fromStoreValue(value);
@@ -182,6 +182,9 @@ public class RedissonCache implements Cache {
 
     public <T> CompletableFuture<T> retrieve(Object key, Supplier<CompletableFuture<T>> valueLoader) {
         return retrieve(key).thenCompose(v -> {
+            if (v == NullValue.INSTANCE) {
+                return CompletableFuture.completedFuture(null);
+            }
             if (v != null) {
                 return CompletableFuture.completedFuture((T) v);
             }
@@ -194,6 +197,9 @@ public class RedissonCache implements Cache {
                 return map.getAsync(key)
                         .thenCompose(r -> {
                             if (r != null) {
+                                if (isNullValue(r)) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
                                 return CompletableFuture.completedFuture((T) fromStoreValue(r));
                             }
 
@@ -244,11 +250,15 @@ public class RedissonCache implements Cache {
         }
     }
 
+    private boolean isNullValue(Object value) {
+        return value.getClass().getName().equals(NullValue.class.getName());
+    }
+
     private ValueWrapper toValueWrapper(Object value) {
         if (value == null) {
             return null;
         }
-        if (value.getClass().getName().equals(NullValue.class.getName())) {
+        if (isNullValue(value)) {
             return NullValue.INSTANCE;
         }
         return new SimpleValueWrapper(value);

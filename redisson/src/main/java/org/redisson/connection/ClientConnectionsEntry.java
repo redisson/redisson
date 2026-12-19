@@ -347,7 +347,13 @@ public class ClientConnectionsEntry {
             }
         }
         if (key == null) {
-            Object k = commandData.getParams()[0];
+            int index = 0;
+            String name = commandData.getCommand().getName();
+            if (RedisCommands.BLMPOP.getName().equals(name)
+                    || RedisCommands.BZMPOP.getName().equals(name)) {
+                index = 2;
+            }
+            Object k = commandData.getParams()[index];
             if (k instanceof byte[]) {
                 key = new String((byte[]) k, StandardCharsets.UTF_8);
             } else {

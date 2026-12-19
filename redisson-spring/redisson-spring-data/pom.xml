@@ -4,7 +4,7 @@
     <parent>
         <groupId>org.redisson</groupId>
         <artifactId>redisson-spring</artifactId>
-        <version>4.8.1-SNAPSHOT</version>
+        <version>4.9.1-SNAPSHOT</version>
         <relativePath>../</relativePath>
     </parent>
 
@@ -33,6 +33,7 @@
         <module>redisson-spring-data-35</module>
         <module>redisson-spring-data-40</module>
         <module>redisson-spring-data-41</module>
+        <module>redisson-spring-data-42</module>
     </modules>
 
     <properties>

@@ -209,6 +209,12 @@ public class Config {
         setSslKeyManagerFactory(oldConf.getSslKeyManagerFactory());
         setSslTrustManagerFactory(oldConf.getSslTrustManagerFactory());
         setSslVerificationMode(oldConf.getSslVerificationMode());
+        setTcpKeepAlive(oldConf.isTcpKeepAlive());
+        setTcpKeepAliveCount(oldConf.getTcpKeepAliveCount());
+        setTcpKeepAliveIdle(oldConf.getTcpKeepAliveIdle());
+        setTcpKeepAliveInterval(oldConf.getTcpKeepAliveInterval());
+        setTcpUserTimeout(oldConf.getTcpUserTimeout());
+        setTcpNoDelay(oldConf.isTcpNoDelay());
         setStorageMemoryUsageListener(oldConf.storageMemoryUsageListener);
         setStorageStatisticsInterval(oldConf.storageStatisticsInterval);
 
@@ -590,7 +596,17 @@ public class Config {
     /**
      * Use external Executor for Netty.
      * <p>
-     * Virtual threads are not recommended
+     * Virtual threads are not recommended. A Netty thread runs an event loop,
+     * and an event loop keeps its thread until the client stops.
+     * <ul>
+     * <li>{@link TransportMode#EPOLL} and {@link TransportMode#KQUEUE}:
+     * each idle event loop pins a carrier thread and the client stops.
+     * Redisson refuses this configuration.</li>
+     * <li>{@link TransportMode#NIO}: the client works, but the event loops share
+     * the carrier threads with the virtual threads of the application.
+     * Virtual threads that do not block delay all commands.</li>
+     * </ul>
+     * Virtual threads can call Redisson without this setting.
      * <p>
      * The caller is responsible for closing the Executor.
      *
@@ -655,6 +671,17 @@ public class Config {
      * This prevents against infinity locked locks due to Redisson client crush or
      * any other reason when lock can't be released in proper way.
      * <p>
+     * The same interval applies to a thread that waits for a fair lock. The watchdog
+     * renews the queue entry of the thread. The entry is removed when a full interval
+     * has passed without a renewal. Thus the waiting threads of a crashed client block
+     * the queue for at most about two intervals. The clocks of the Redisson clients that
+     * share a fair lock must agree to within this interval minus a third of it.
+     * <p>
+     * The watchdog renews a lock every third of this interval. Each renewal must reach Redis
+     * before the lock expires, so a short interval leaves little room for network latency
+     * and pauses of the client. Below 1 second, the client's timer runs in steps of at most
+     * a tenth of the interval, so that renewals are not late.
+     * <p>
      * Default is 30000 milliseconds
      *
      * @param lockWatchdogTimeout timeout in milliseconds
@@ -671,18 +698,38 @@ public class Config {
 
 
     /**
-     * This parameter is only used if fair lock has been acquired without waitTimeout parameter definition
+     * Wait time, in milliseconds, that a thread queued for a fair lock adds to the turn
+     * estimate of every thread behind it. The lock uses this value when a thread acquires
+     * the lock without a waitTime parameter. When a thread gives a waitTime, this value
+     * caps it.
+     * <p>
+     * This setting is deprecated. Only Redisson versions without liveness tracking of
+     * waiting threads read the turn estimates. When every client has liveness tracking,
+     * this setting has no effect. A thread whose Redisson instance died is removed from
+     * the queue within {@link #setLockWatchdogTimeout(long) lockWatchdogTimeout}. This
+     * setting limits the time that such a thread blocks the queue only when an older
+     * Redisson version queued the thread. The setting will be removed together with the
+     * turn estimates.
      *
      * Default is 5*60000 milliseconds
      *
      * @param fairLockWaitTimeout in milliseconds
      * @return config
+     * @deprecated {@link #setLockWatchdogTimeout(long) lockWatchdogTimeout} limits the time
+     *             that a dead waiting thread blocks a fair lock queue. This setting only
+     *             affects clients of older Redisson versions during a rolling upgrade.
      */
+    @Deprecated
     public Config setFairLockWaitTimeout(long fairLockWaitTimeout) {
         this.fairLockWaitTimeout = fairLockWaitTimeout;
         return this;
     }
 
+    /**
+     * @return the fair lock wait time in milliseconds
+     * @deprecated see {@link #setFairLockWaitTimeout(long)}
+     */
+    @Deprecated
     public long getFairLockWaitTimeout() {
         return fairLockWaitTimeout;
     }

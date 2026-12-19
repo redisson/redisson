@@ -24,6 +24,8 @@ import org.redisson.client.protocol.RedisCommands;
 import org.redisson.client.protocol.RedisStrictCommand;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.misc.CompletableFutureWrapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
 import java.util.List;
@@ -45,6 +47,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  */
 public class RedissonFencedLock extends RedissonLock implements RFencedLock {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(RedissonFencedLock.class);
 
     private final String tokenName;
 
@@ -74,19 +78,21 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
 
     @Override
     public Long lockAndGetToken(long leaseTime, TimeUnit unit) {
-        return get(lockAndGetTokenAsync());
+        return get(lockAndGetTokenAsync(leaseTime, unit));
     }
 
     public RFuture<Long> lockAndGetTokenAsync(long leaseTime, TimeUnit unit) {
         return tryLockAndGetTokenAsync(-1, leaseTime, unit);
     }
 
-    private <T> RFuture<List<Long>> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
+    private <T> RFuture<List<Long>> tryAcquireAsync(long waitTime, long requestedLeaseTime, TimeUnit unit, long threadId) {
+        long leaseTime = getAcquireLeaseTime(requestedLeaseTime, threadId);
         RFuture<List<Long>> ttlRemainingFuture;
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(leaseTime, unit, threadId);
         } else {
-            ttlRemainingFuture = tryLockInnerAsync(internalLockLeaseTime, TimeUnit.MILLISECONDS, threadId);
+            ttlRemainingFuture = tryLockInnerAsync(getServiceManager().getCfg().getLockWatchdogTimeout(),
+                    TimeUnit.MILLISECONDS, threadId);
         }
         CompletionStage<List<Long>> f = ttlRemainingFuture.thenApply(res -> {
             Long ttl = res.get(0);
@@ -123,7 +129,7 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
     }
 
     public RFuture<Long> tryLockAndGetTokenAsync() {
-        return tryLockAndGetTokenAsync(-1, null);
+        return tryLockAndGetTokenAsync(0, TimeUnit.MILLISECONDS);
     }
 
     @Override
@@ -181,7 +187,6 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
             long current = System.currentTimeMillis();
             AtomicReference<Timeout> futureRef = new AtomicReference<>();
             CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe(currentThreadId);
-            pubSub.timeout(subscribeFuture, time.get());
             subscribeFuture.whenComplete((r, ex) -> {
                 if (ex != null) {
                     result.completeExceptionally(ex);
@@ -200,8 +205,11 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
             if (!subscribeFuture.isDone()) {
                 Timeout scheduledFuture = commandExecutor.getServiceManager().newTimeout(timeout -> {
                     if (!subscribeFuture.isDone()) {
-                        subscribeFuture.cancel(false);
+                        LOGGER.debug("unable to subscribe for lock acquisition, name: {}", getName());
+                        // The wait time is over before the subscription is made: the answer is null.
+                        // The subscription is stopped after the answer, so its cancel can't become the answer
                         result.complete(null);
+                        subscribeFuture.cancel(false);
                     }
                 }, time.get(), TimeUnit.MILLISECONDS);
                 futureRef.set(scheduledFuture);
@@ -244,6 +252,12 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
                 return;
             }
 
+            // cancelled during this attempt: it leaves here and takes no wake-up from the latch
+            if (result.isDone()) {
+                unsubscribe(entry, currentThreadId);
+                return;
+            }
+
             long el = System.currentTimeMillis() - curr;
             time.addAndGet(-el);
 
@@ -270,6 +284,10 @@ public class RedissonFencedLock extends RedissonLock implements RFencedLock {
                     time.addAndGet(-elapsed);
 
                     tryLockAsync(time, waitTime, leaseTime, unit, entry, result, currentThreadId);
+                    // this waiter is done, so the wake-up goes to the next listener
+                    if (result.isDone()) {
+                        entry.tryRunListener();
+                    }
                 };
                 entry.addListener(listener);
 

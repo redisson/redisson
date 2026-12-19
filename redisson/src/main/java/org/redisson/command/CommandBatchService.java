@@ -35,6 +35,7 @@ import org.redisson.connection.ClientConnectionsEntry;
 import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.MasterSlaveEntry;
 import org.redisson.connection.NodeSource;
+import org.redisson.connection.ServiceManager.BitFieldROState;
 import org.redisson.liveobject.core.RedissonObjectBuilder;
 import org.redisson.misc.CompletableFutureWrapper;
 
@@ -43,6 +44,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -155,12 +158,18 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
     private final ConcurrentMap<NodeSource, Entry> commands = new ConcurrentHashMap<>();
     private Map<MasterSlaveEntry, Entry> aggregatedCommands = Collections.emptyMap();
     private final ConcurrentMap<MasterSlaveEntry, ConnectionEntry> connections = new ConcurrentHashMap<>();
+    private final AtomicBoolean aborted = new AtomicBoolean();
     
     private final BatchOptions options;
     
     private final Map<CompletableFuture<?>, List<CommandBatchService>> nestedServices = new ConcurrentHashMap<>();
 
     private final AtomicBoolean executed = new AtomicBoolean();
+
+    private volatile boolean bitFieldReadUsed;
+    private final AtomicBoolean bitFieldROChecked = new AtomicBoolean();
+    private final AtomicReference<CompletableFuture<Void>> queuedCommandsFuture =
+                                                new AtomicReference<>(CompletableFuture.completedFuture(null));
 
     private final DelayStrategy retryDelay;
     private final int retryAttempts;
@@ -212,12 +221,11 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
             Codec codec, RedisCommand<V> command, Object[] params, boolean ignoreRedirect, boolean noRetry) {
         CompletableFuture<R> mainPromise = createPromise();
         if (isRedisBasedQueue()) {
-            boolean isReadOnly = options.getExecutionMode() == ExecutionMode.REDIS_READ_ATOMIC;
-            RedisExecutor<V, R> executor = new RedisQueuedBatchExecutor<>(isReadOnly, nodeSource, codec, command, params, mainPromise,
-                    false, connectionManager, objectBuilder, commands, connections, options, index, executed,
-                    referenceType, noRetry, aggregatedCommands);
-            executor.execute();
+            addQueuedCommand(readOnlyMode, nodeSource, codec, command, params, mainPromise, noRetry);
         } else {
+            if (readOnlyMode && isBitFieldROApplicable(command, params)) {
+                bitFieldReadUsed = true;
+            }
             RedisExecutor<V, R> executor = new RedisBatchExecutor<>(readOnlyMode, nodeSource, codec, command, params, mainPromise, 
                     false, connectionManager, objectBuilder, commands, options, index, executed, referenceType, noRetry);
             executor.execute();
@@ -225,6 +233,13 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
         return new CompletableFutureWrapper<>(mainPromise);
     }
         
+    @Override
+    public <T, R> RFuture<R> readRandomAsync(Codec codec, RedisCommand<T> command, Object... params) {
+        List<MasterSlaveEntry> entries = new ArrayList<>(connectionManager.getEntrySet());
+        MasterSlaveEntry entry = entries.get(ThreadLocalRandom.current().nextInt(entries.size()));
+        return async(true, new NodeSource(entry, entry.getClient()), codec, command, params, false, false);
+    }
+
     @Override
     public <R> CompletableFuture<R> createPromise() {
         if (isRedisBasedQueue()) {
@@ -238,14 +253,41 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
         get(discardAsync());
     }
 
+    public void bindConnection(MasterSlaveEntry entry, RedisConnection connection) {
+        if (options.getExecutionMode() != ExecutionMode.REDIS_WRITE_ATOMIC) {
+            throw new IllegalStateException("Only a batch in REDIS_WRITE_ATOMIC mode can run on a given connection");
+        }
+
+        ConnectionEntry connectionEntry = new ConnectionEntry(new OrderedCompletableFuture<>(CompletableFuture.completedFuture(connection)));
+        connectionEntry.setCancelCallback(() -> {
+            connection.forceFastReconnectAsync().whenComplete((r, e) -> {
+                entry.releaseWrite(connection);
+            });
+        });
+        if (connections.putIfAbsent(entry, connectionEntry) != null) {
+            throw new IllegalStateException("The batch already has a connection to " + entry.getClient().getAddr());
+        }
+    }
+
     public RFuture<Void> discardAsync() {
         if (executed.get()) {
             throw new IllegalStateException("Batch already executed!");
         }
 
+        if (hasUnsentQueuedCommands()) {
+            return afterQueuedCommands(this::discardAsync);
+        }
+
         executed.set(true);
         if (isRedisBasedQueue()) {
-            return writeAllVoidAsync(RedisCommands.DISCARD);
+            aggregatedCommands = new ConcurrentHashMap<>();
+            List<CompletableFuture<Void>> futures = new ArrayList<>(connections.size());
+            for (MasterSlaveEntry entry : connections.keySet()) {
+                RFuture<Void> future = async(false, new NodeSource(entry), codec, RedisCommands.DISCARD, new Object[] {}, false, false);
+                futures.add(future.toCompletableFuture());
+            }
+            CompletableFuture<Void> future = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+            return new CompletableFutureWrapper<>(future);
         }
 
         commands.values().stream()
@@ -270,13 +312,22 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
         return executed.get();
     }
 
+    public boolean isAborted() {
+        return aborted.get();
+    }
+
     public RFuture<BatchResult<?>> executeAsync() {
         if (executed.get()) {
             throw new IllegalStateException("Batch already executed!");
         }
-        
+
+        if (hasUnsentQueuedCommands()) {
+            return afterQueuedCommands(this::executeAsync);
+        }
+
         if (commands.isEmpty() && nestedServices.isEmpty()) {
             executed.set(true);
+            connections.values().forEach(c -> c.getCancelCallback().run());
             BatchResult<Object> result = new BatchResult<>(Collections.emptyList(), 0);
             return new CompletableFutureWrapper<>(result);
         }
@@ -326,6 +377,8 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                 try {
                     List<Object> responses = new ArrayList<>();
                     int syncedSlaves = 0;
+                    int minSyncedSlaves = Integer.MAX_VALUE;
+                    int waitCommandsCount = 0;
 
                     if (!res.isEmpty()) {
                         List<BatchCommandData> entries = new ArrayList<BatchCommandData>();
@@ -335,12 +388,16 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                         Collections.sort(entries);
                         for (BatchCommandData<?, ?> commandEntry : entries) {
                             if (isWaitCommand(commandEntry)) {
+                                waitCommandsCount++;
+                                int synced;
                                 if (commandEntry.getCommand().getName().equals(RedisCommands.WAIT.getName())) {
-                                    syncedSlaves += ((CompletableFuture<Integer>) commandEntry.getPromise()).getNow(0);
+                                    synced = ((CompletableFuture<Integer>) commandEntry.getPromise()).getNow(0);
                                 } else {
                                     List<Integer> list = ((CompletableFuture<List<Integer>>) commandEntry.getPromise()).getNow(Arrays.asList(0, 0));
-                                    syncedSlaves += list.get(1);
+                                    synced = list.get(1);
                                 }
+                                syncedSlaves += synced;
+                                minSyncedSlaves = Math.min(minSyncedSlaves, synced);
                             } else if (!commandEntry.getCommand().getName().equals(RedisCommands.MULTI.getName())
                                     && !commandEntry.getCommand().getName().equals(RedisCommands.EXEC.getName())
                                     && !this.options.isSkipResult()) {
@@ -367,7 +424,11 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                         }
                     }
 
-                    BatchResult<Object> result = new BatchResult<>(responses, syncedSlaves);
+                    if (waitCommandsCount == 0) {
+                        minSyncedSlaves = 0;
+                    }
+
+                    BatchResult<Object> result = new BatchResult<>(responses, syncedSlaves, minSyncedSlaves);
                     promise.complete(result);
                 } catch (Exception e) {
                     promise.completeExceptionally(ex);
@@ -418,6 +479,9 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                 }
 
                 CompletionStage<Void> f = loadScripts(r);
+                if (bitFieldReadUsed) {
+                    f = f.thenCompose(v -> resolveBitFieldCommands(r));
+                }
                 f.whenComplete((res, ex1) -> {
                     try {
                         if (ex1 != null) {
@@ -531,6 +595,184 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
         });
     }
 
+    // batch commands can't be retried one by one, so BITFIELD_RO is checked with a single read
+    // before a batch with BITFIELD reads is sent
+    private CompletionStage<Void> resolveBitFieldCommands(Map<NodeSource, Entry> entries) {
+        if (getServiceManager().getBitFieldROState() == BitFieldROState.UNKNOWN) {
+            for (Map.Entry<NodeSource, Entry> e : entries.entrySet()) {
+                for (BatchCommandData<?, ?> data : e.getValue().getCommands()) {
+                    if (isBitFieldROApplicable(data.getCommand(), data.getParams())) {
+                        return checkBitFieldRO(e.getKey(), data.getParams()[0])
+                                .thenRun(() -> updateBitFieldCommands(entries));
+                    }
+                }
+            }
+        }
+
+        updateBitFieldCommands(entries);
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private void updateBitFieldCommands(Map<NodeSource, Entry> entries) {
+        BitFieldROState state = getServiceManager().getBitFieldROState();
+        for (Entry entry : entries.values()) {
+            // the state stays unknown if the check has failed with an unrelated error.
+            // BITFIELD_RO is used then only for a batch of reads, since a replica rejects BITFIELD
+            boolean useBitFieldRO = state == BitFieldROState.AVAILABLE
+                    || (state == BitFieldROState.UNKNOWN && entry.isReadOnlyMode());
+            for (BatchCommandData<?, ?> data : entry.getCommands()) {
+                if (!isBitFieldROApplicable(data.getCommand(), data.getParams())) {
+                    continue;
+                }
+
+                if (useBitFieldRO) {
+                    data.updateCommand(new RedisCommand<>(data.getCommand(), "BITFIELD_RO"));
+                } else {
+                    // BITFIELD is a write command and has to be sent to the master
+                    data.updateCommand(new RedisCommand<>(data.getCommand(), "BITFIELD"));
+                    entry.setReadOnlyMode(false);
+                }
+            }
+        }
+    }
+
+    // a queued command is sent as soon as it's added, so BITFIELD_RO is checked before the first BITFIELD read
+    // if its availability isn't known. Commands added during the check wait for it,
+    // otherwise they would be sent ahead of that read
+    private <V, R> void addQueuedCommand(boolean readOnlyMode, NodeSource nodeSource, Codec codec, RedisCommand<V> command,
+                                            Object[] params, CompletableFuture<R> mainPromise, boolean noRetry) {
+        boolean checkRequired = readOnlyMode && isBitFieldROApplicable(command, params)
+                                    && getServiceManager().getBitFieldROState() == BitFieldROState.UNKNOWN
+                                    && bitFieldROChecked.compareAndSet(false, true);
+        if (!checkRequired && !hasUnsentQueuedCommands()) {
+            sendQueuedCommand(readOnlyMode, nodeSource, codec, command, params, mainPromise, noRetry);
+            return;
+        }
+
+        CompletableFuture<Void> current = new CompletableFuture<>();
+        CompletionStage<Void> previous = queuedCommandsFuture.getAndSet(current);
+        if (checkRequired) {
+            previous = previous.thenCompose(v -> checkQueuedBitFieldRO(nodeSource, params[0]));
+        }
+        // each command is sent by a separate task, so a long batch doesn't nest calls and the order of writes is kept
+        previous.whenCompleteAsync((r, e) -> {
+            try {
+                sendQueuedCommand(readOnlyMode, nodeSource, codec, command, params, mainPromise, noRetry);
+            } finally {
+                // if the executor throws, it has already failed the promise of the command
+                current.complete(null);
+            }
+        }, getServiceManager().getGroup());
+    }
+
+    // a batch that already holds a connection to the node checks BITFIELD_RO over a connection of its own.
+    // Batches holding every connection of the pool would wait for each other if they took another one from it
+    private CompletionStage<Void> checkQueuedBitFieldRO(NodeSource nodeSource, Object key) {
+        MasterSlaveEntry entry = getEntry(nodeSource);
+        ConnectionEntry connectionEntry = null;
+        if (entry != null) {
+            connectionEntry = connections.get(entry);
+        }
+        if (connectionEntry == null) {
+            return checkBitFieldRO(nodeSource, key);
+        }
+
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        connectionEntry.getConnectionFuture().whenComplete((connection, e) -> {
+            // another batch may have finished the check while this one was waiting for its connection
+            if (e != null || getServiceManager().getBitFieldROState() != BitFieldROState.UNKNOWN) {
+                result.complete(null);
+                return;
+            }
+            checkBitFieldROViaNewConnection(connection.getRedisClient(), key)
+                    .whenComplete((r, ex) -> result.complete(null));
+        });
+        return result;
+    }
+
+    // checks BITFIELD_RO as checkBitFieldRO() does, but over a connection of its own to the node of the given client,
+    // which isn't taken from the pool.
+    // Batches share the check that is already running and don't wait for it longer than the response timeout
+    CompletionStage<Void> checkBitFieldROViaNewConnection(RedisClient client, Object key) {
+        AtomicReference<CompletableFuture<Void>> running = getServiceManager().getBitFieldROCheck();
+        CompletableFuture<Void> check = new CompletableFuture<>();
+        while (!running.compareAndSet(null, check)) {
+            CompletableFuture<Void> existing = running.get();
+            if (existing != null) {
+                return existing;
+            }
+        }
+
+        long timeout = getServiceManager().getConfig().getTimeout();
+        // the connection may take longer than that to open. The batches go on then,
+        // and the check marks the availability once it's finished
+        Timeout waitTimeout = getServiceManager().newTimeout(t -> check.complete(null), timeout, TimeUnit.MILLISECONDS);
+        CompletionStage<Object> future = client.connectAsync().thenCompose(connection -> {
+            RFuture<Object> f = connection.async(timeout, StringCodec.INSTANCE, RedisCommands.BITFIELD_RO_LONG_LIST, key);
+            // closed as an idle connection, so connection listeners aren't notified of a disconnect
+            return f.whenComplete((r, e) -> connection.closeIdleAsync());
+        });
+        future.whenComplete((value, error) -> {
+            waitTimeout.cancel();
+            Throwable cause = error;
+            if (cause instanceof CompletionException) {
+                cause = cause.getCause();
+            }
+            if (cause == null) {
+                getServiceManager().markBitFieldROAvailable();
+            } else if (isBitFieldROUnavailable(cause)) {
+                getServiceManager().markBitFieldROUnavailable();
+            }
+            running.set(null);
+            check.complete(null);
+        });
+        return check;
+    }
+
+    private <V, R> void sendQueuedCommand(boolean readOnlyMode, NodeSource nodeSource, Codec codec, RedisCommand<V> command,
+                                            Object[] params, CompletableFuture<R> mainPromise, boolean noRetry) {
+        boolean isReadOnly = options.getExecutionMode() == ExecutionMode.REDIS_READ_ATOMIC;
+        RedisCommand<V> queuedCommand = resolveQueuedBitFieldCommand(readOnlyMode, command, params);
+        RedisExecutor<V, R> executor = new RedisQueuedBatchExecutor<>(isReadOnly, nodeSource, codec, queuedCommand, params, mainPromise,
+                false, connectionManager, objectBuilder, commands, connections, options, index, executed,
+                referenceType, noRetry, aggregatedCommands);
+        executor.execute();
+    }
+
+    private boolean hasUnsentQueuedCommands() {
+        return !queuedCommandsFuture.get().isDone();
+    }
+
+    // commands waiting for the BITFIELD_RO check have to be sent before a queued batch is executed or discarded
+    private <T> RFuture<T> afterQueuedCommands(Supplier<RFuture<T>> action) {
+        CompletableFuture<T> promise = new CompletableFuture<>();
+        queuedCommandsFuture.get().whenComplete((r, e) -> {
+            try {
+                transfer(action.get(), promise);
+            } catch (Exception ex) {
+                promise.completeExceptionally(ex);
+            }
+        });
+        return new CompletableFutureWrapper<>(promise);
+    }
+
+    private <V> RedisCommand<V> resolveQueuedBitFieldCommand(boolean readOnlyMode, RedisCommand<V> command, Object[] params) {
+        if (!readOnlyMode || !isBitFieldROApplicable(command, params)) {
+            return command;
+        }
+
+        BitFieldROState state = getServiceManager().getBitFieldROState();
+        if (state == BitFieldROState.UNAVAILABLE) {
+            return new RedisCommand<>(command, "BITFIELD");
+        }
+        if (state == BitFieldROState.AVAILABLE) {
+            return new RedisCommand<>(command, "BITFIELD_RO");
+        }
+
+        // the state stays unknown if the check has failed with an unrelated error or hasn't finished in time
+        return command;
+    }
+
     private void resolveCommands(AtomicInteger attempt, CompletableFuture<Map<MasterSlaveEntry, Entry>> future) {
         Map<MasterSlaveEntry, Entry> result = new HashMap<>();
         for (Map.Entry<NodeSource, Entry> e : commands.entrySet()) {
@@ -584,15 +826,19 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
             }
 
             RedisClient client = e.getKey().getRedisClient();
+            boolean readOnlyMode = e.getValue().isReadOnlyMode();
             if (client != null) {
                 ClientConnectionsEntry ce = entry.getEntry(client);
                 if (ce == null || ce.isFreezed()) {
                     client = null;
+                } else if (client.equals(entry.getClient())) {
+                    client = null;
+                    readOnlyMode = false;
                 }
             }
 
             Entry ee = result.computeIfAbsent(new NodeSource(entry, client), k -> new Entry());
-            if (!e.getValue().isReadOnlyMode()) {
+            if (!readOnlyMode) {
                 ee.setReadOnlyMode(false);
             }
             ee.getCommands().addAll(e.getValue().getCommands());
@@ -725,7 +971,12 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
 
                             CompletionStage<Void> f = execPromise.thenCompose(r -> {
                                 BatchCommandData<?, ?> lastCommand = entry.getValue().getCommands().peekLast();
-                                result.put(entry.getKey(), r);
+                                if (!options.isSkipResult() && (r == null || r.isEmpty())) {
+                                    aborted.set(true);
+                                    result.put(entry.getKey(), Collections.emptyList());
+                                } else {
+                                    result.put(entry.getKey(), r);
+                                }
 
                                 if (RedisCommands.WAIT.getName().equals(lastCommand.getCommand().getName())) {
                                     return lastCommand.getPromise().thenApply(i -> null);
@@ -769,14 +1020,20 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                                 Collections.sort(entries);
                                 List<Object> responses = new ArrayList<>(entries.size());
                                 int syncedSlaves = 0;
+                                int minSyncedSlaves = Integer.MAX_VALUE;
+                                int waitCommandsCount = 0;
                                 for (BatchCommandData<?, ?> commandEntry : entries) {
                                     if (isWaitCommand(commandEntry)) {
+                                        waitCommandsCount++;
+                                        int synced;
                                         if (commandEntry.getCommand().getName().equals(RedisCommands.WAIT.getName())) {
-                                            syncedSlaves += ((CompletableFuture<Integer>) commandEntry.getPromise()).getNow(0);
+                                            synced = ((CompletableFuture<Integer>) commandEntry.getPromise()).getNow(0);
                                         } else {
                                             List<Integer> list = ((CompletableFuture<List<Integer>>) commandEntry.getPromise()).getNow(Arrays.asList(0, 0));
-                                            syncedSlaves += list.get(1);
+                                            synced = list.get(1);
                                         }
+                                        syncedSlaves += synced;
+                                        minSyncedSlaves = Math.min(minSyncedSlaves, synced);
                                     } else if (!commandEntry.getCommand().getName().equals(RedisCommands.MULTI.getName())
                                             && !commandEntry.getCommand().getName().equals(RedisCommands.EXEC.getName())) {
                                         Object entryResult = commandEntry.getPromise().getNow(null);
@@ -793,7 +1050,11 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                                     }
                                 }
 
-                                BatchResult<Object> r = new BatchResult<>(responses, syncedSlaves);
+                                if (waitCommandsCount == 0) {
+                                    minSyncedSlaves = 0;
+                                }
+
+                                BatchResult<Object> r = new BatchResult<>(responses, syncedSlaves, minSyncedSlaves);
                                 resultPromise.complete((R) r);
                             } catch (Exception e) {
                                 resultPromise.completeExceptionally(e);

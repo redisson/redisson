@@ -23,6 +23,7 @@ import org.redisson.client.protocol.RedisStrictCommand;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.misc.CompletableFutureWrapper;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
@@ -96,38 +97,54 @@ public final class RedissonSpinLock extends RedissonBaseLock {
     }
 
     private Long tryAcquire(long leaseTime, TimeUnit unit, long threadId) {
-        return get(tryAcquireAsync(leaseTime, unit, threadId));
+        return get(tryAcquireAsync(leaseTime, unit, threadId, true));
     }
 
-    private <T> RFuture<Long> tryAcquireAsync(long leaseTime, TimeUnit unit, long threadId) {
-        if (leaseTime > 0) {
+    private <T> RFuture<Long> tryAcquireAsync(long leaseTime, TimeUnit unit, long threadId, boolean scheduleRenewal) {
+        if (getAcquireLeaseTime(leaseTime, threadId) > 0) {
             RFuture<Long> acquiredFuture = tryLockInnerAsync(leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
             CompletionStage<Long> s = handleNoSync(threadId, acquiredFuture);
-            return new CompletableFutureWrapper<>(s);
+            CompletionStage<Long> f = s.thenApply(ttlRemaining -> {
+                if (ttlRemaining == null) {
+                    internalLockLeaseTime = unit.toMillis(leaseTime);
+                }
+                return ttlRemaining;
+            });
+            return new CompletableFutureWrapper<>(f);
         }
-        RFuture<Long> ttlRemainingFuture = tryLockInnerAsync(internalLockLeaseTime,
+        // the watchdog timeout: internalLockLeaseTime may hold the lease of another acquire
+        RFuture<Long> ttlRemainingFuture = tryLockInnerAsync(getServiceManager().getCfg().getLockWatchdogTimeout(),
                 TimeUnit.MILLISECONDS, threadId, RedisCommands.EVAL_LONG);
 
         CompletionStage<Long> s = handleNoSync(threadId, ttlRemainingFuture);
         ttlRemainingFuture = new CompletableFutureWrapper<>(s);
 
-        ttlRemainingFuture.thenAccept(ttlRemaining -> {
-            // lock acquired
-            if (ttlRemaining == null) {
-                scheduleExpirationRenewal(threadId);
-            }
-        });
+        if (scheduleRenewal) {
+            ttlRemainingFuture.thenAccept(ttlRemaining -> {
+                // lock acquired
+                if (ttlRemaining == null) {
+                    scheduleExpirationRenewal(threadId);
+                }
+            });
+        }
         return ttlRemainingFuture;
     }
 
     @Override
     public boolean tryLock() {
-        return get(tryLockAsync());
+        long threadId = Thread.currentThread().getId();
+
+        // The renewal is scheduled below, after the result was received, and not when the reply arrived.
+        // A thread that is interrupted while it waits for the reply does not get the lock, also when
+        // Redis has acquired it: the lock then expires on its own instead of being renewed.
+        boolean acquired = get(tryAcquireAsync(-1, null, threadId, false)) == null;
+        if (acquired) {
+            scheduleExpirationRenewal(threadId);
+        }
+        return acquired;
     }
 
     <T> RFuture<T> tryLockInnerAsync(long leaseTime, TimeUnit unit, long threadId, RedisStrictCommand<T> command) {
-        internalLockLeaseTime = unit.toMillis(leaseTime);
-
         return commandExecutor.syncedEvalNoRetry(getRawName(), LongCodec.INSTANCE, command,
                 "if (redis.call('exists', KEYS[1]) == 0) then " +
                         "redis.call('hincrby', KEYS[1], ARGV[2], 1); " +
@@ -140,7 +157,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
                         "return nil; " +
                         "end; " +
                         "return redis.call('pttl', KEYS[1]);",
-                Collections.singletonList(getRawName()), internalLockLeaseTime, getLockName(threadId));
+                Collections.singletonList(getRawName()), unit.toMillis(leaseTime), getLockName(threadId));
     }
 
     @Override
@@ -179,8 +196,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
     }
 
     @Override
-    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
-        super.cancelExpirationRenewal(threadId, unlockResult);
+    protected void resetLeaseTime(Boolean unlockResult) {
         if (unlockResult == null || unlockResult) {
             internalLockLeaseTime = getServiceManager().getCfg().getLockWatchdogTimeout();
         }
@@ -220,7 +236,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
                         "return 1; " +
                       "end; ",
                 Arrays.asList(getRawName(), getUnlockLatchName(requestId)),
-                internalLockLeaseTime, getLockName(threadId), timeout);
+                getRemainingHoldLeaseTime(threadId, internalLockLeaseTime), getLockName(threadId), timeout);
     }
 
     @Override
@@ -234,7 +250,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     private void lockAsync(long leaseTime, TimeUnit unit, long currentThreadId, CompletableFuture<Void> result,
                            LockOptions.BackOffPolicy backOffPolicy) {
-        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId, true);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 result.completeExceptionally(e);
@@ -258,9 +274,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     @Override
     public RFuture<Boolean> tryLockAsync(long threadId) {
-        RFuture<Long> longRFuture = tryAcquireAsync(-1, null, threadId);
-        CompletionStage<Boolean> f = longRFuture.thenApply(res -> res == null);
-        return new CompletableFutureWrapper<>(f);
+        return renewIfReceived(threadId, tryAcquireAsync(-1, null, threadId, false).thenApply(ttl -> ttl == null));
     }
 
     @Override
@@ -276,7 +290,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     private void tryLock(long startTime, long leaseTime, TimeUnit unit, long currentThreadId, CompletableFuture<Boolean> result,
                          long waitTime, LockOptions.BackOffPolicy backOffPolicy) {
-        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId);
+        RFuture<Long> ttlFuture = tryAcquireAsync(leaseTime, unit, currentThreadId, true);
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 result.completeExceptionally(e);
@@ -302,5 +316,62 @@ public final class RedissonSpinLock extends RedissonBaseLock {
                     nextSleepPeriod, TimeUnit.MILLISECONDS);
         });
     }
+
+    protected RFuture<Boolean> updateLeaseTimeInnerAsync(long threadId, long leaseTime) {
+        return evalWriteSyncedNoRetryAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
+                "if (redis.call('hexists', KEYS[1], ARGV[1]) == 0) then " +
+                    "return 0; " +
+                "end; " +
+                "redis.call('pexpire', KEYS[1], ARGV[2]); " +
+                "return 1; ",
+                Collections.singletonList(getRawName()),
+                getLockName(threadId), leaseTime);
+    }
+
+    @Override
+    public RFuture<Boolean> updateLeaseTimeAsync(Duration leaseTime) {
+        long threadId = Thread.currentThread().getId();
+        if (isExpirationRenewalScheduled(threadId)) {
+            return new CompletableFutureWrapper<>(false);
+        }
+
+        CompletionStage<Boolean> f = updateLeaseTimeInnerAsync(threadId, leaseTime.toMillis())
+                .thenApply(updated -> {
+                    if (updated) {
+                        internalLockLeaseTime = leaseTime.toMillis();
+                    }
+                    return updated;
+                });
+        return new CompletableFutureWrapper<>(f);
+    }
+
+    @Override
+    public boolean updateLeaseTime(Duration leaseTime) {
+        return get(updateLeaseTimeAsync(leaseTime));
+    }
+
+    @Override
+    public boolean setLeaseTimeIfNotSet(Duration leaseTime) {
+        return get(setLeaseTimeIfNotSetAsync(leaseTime));
+    }
+
+    @Override
+    public RFuture<Boolean> setLeaseTimeIfNotSetAsync(Duration leaseTime) {
+        long threadId = Thread.currentThread().getId();
+        if (!isExpirationRenewalScheduled(threadId)) {
+            return new CompletableFutureWrapper<>(false);
+        }
+
+        CompletionStage<Boolean> f = updateLeaseTimeInnerAsync(threadId, leaseTime.toMillis())
+                .thenApply(updated -> {
+                    if (updated) {
+                        cancelExpirationRenewal(threadId, false);
+                        internalLockLeaseTime = leaseTime.toMillis();
+                    }
+                    return updated;
+                });
+        return new CompletableFutureWrapper<>(f);
+    }
+
 
 }

@@ -28,6 +28,7 @@ import org.redisson.pubsub.LockPubSub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.*;
@@ -108,6 +109,21 @@ public class RedissonLock extends RedissonBaseLock {
             return;
         }
 
+        scheduleWaiterRenewal(threadId);
+        boolean acquired = false;
+        try {
+            waitForLock(leaseTime, unit, interruptibly, threadId);
+            acquired = true;
+        } finally {
+            if (!acquired) {
+                acquireFailedAsync(-1, null, threadId);
+            }
+            cancelWaiterRenewal(threadId);
+        }
+//        get(lockAsync(leaseTime, unit));
+    }
+
+    private void waitForLock(long leaseTime, TimeUnit unit, boolean interruptibly, long threadId) throws InterruptedException {
         CompletableFuture<RedissonLockEntry> future = subscribe(threadId);
         pubSub.timeout(future);
         RedissonLockEntry entry;
@@ -119,7 +135,7 @@ public class RedissonLock extends RedissonBaseLock {
 
         try {
             while (true) {
-                ttl = tryAcquire(-1, leaseTime, unit, threadId);
+                Long ttl = tryAcquire(-1, leaseTime, unit, threadId);
                 // lock acquired
                 if (ttl == null) {
                     break;
@@ -146,11 +162,32 @@ public class RedissonLock extends RedissonBaseLock {
         } finally {
             unsubscribe(entry, threadId);
         }
-//        get(lockAsync(leaseTime, unit));
+    }
+
+    /**
+     * Called once, when an acquisition attempt has queued the current thread. A lock
+     * type with a queue starts its waiter watchdog here.
+     *
+     * @param threadId thread that waits
+     */
+    protected void scheduleWaiterRenewal(long threadId) {
+    }
+
+    /**
+     * Called once, when the wait ends. The way the wait ends does not matter.
+     *
+     * @param threadId thread that waited
+     */
+    protected void cancelWaiterRenewal(long threadId) {
     }
     
     private Long tryAcquire(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
-        return get(tryAcquireAsync0(waitTime, leaseTime, unit, threadId));
+        long lease = getAcquireLeaseTime(leaseTime, threadId);
+        Long ttl = get(getServiceManager().execute(() -> tryAcquireAsync(waitTime, lease, unit, threadId, false)));
+        if (ttl == null && lease <= 0) {
+            scheduleExpirationRenewal(threadId);
+        }
+        return ttl;
     }
 
     private RFuture<Long> tryAcquireAsync0(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
@@ -162,7 +199,7 @@ public class RedissonLock extends RedissonBaseLock {
         if (leaseTime > 0) {
             acquiredFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_NULL_BOOLEAN);
         } else {
-            acquiredFuture = tryLockInnerAsync(waitTime, internalLockLeaseTime,
+            acquiredFuture = tryLockInnerAsync(waitTime, getServiceManager().getCfg().getLockWatchdogTimeout(),
                     TimeUnit.MILLISECONDS, threadId, RedisCommands.EVAL_NULL_BOOLEAN);
         }
 
@@ -173,8 +210,6 @@ public class RedissonLock extends RedissonBaseLock {
             if (acquired) {
                 if (leaseTime > 0) {
                     internalLockLeaseTime = unit.toMillis(leaseTime);
-                } else {
-                    scheduleExpirationRenewal(threadId);
                 }
             }
             return acquired;
@@ -183,11 +218,16 @@ public class RedissonLock extends RedissonBaseLock {
     }
 
     private RFuture<Long> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
+        return tryAcquireAsync(waitTime, getAcquireLeaseTime(leaseTime, threadId), unit, threadId, true);
+    }
+
+    private RFuture<Long> tryAcquireAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId,
+                                          boolean scheduleRenewal) {
         CompletionStage<Long> ttlRemainingFuture;
         if (leaseTime > 0) {
             ttlRemainingFuture = tryLockInnerAsync(waitTime, leaseTime, unit, threadId, RedisCommands.EVAL_LONG);
         } else {
-            ttlRemainingFuture = tryLockInnerAsync(waitTime, internalLockLeaseTime,
+            ttlRemainingFuture = tryLockInnerAsync(waitTime, getServiceManager().getCfg().getLockWatchdogTimeout(),
                     TimeUnit.MILLISECONDS, threadId, RedisCommands.EVAL_LONG);
         }
         ttlRemainingFuture = handleNoSync(threadId, ttlRemainingFuture);
@@ -197,7 +237,7 @@ public class RedissonLock extends RedissonBaseLock {
             if (ttlRemaining == null) {
                 if (leaseTime > 0) {
                     internalLockLeaseTime = unit.toMillis(leaseTime);
-                } else {
+                } else if (scheduleRenewal) {
                     scheduleExpirationRenewal(threadId);
                 }
             }
@@ -208,7 +248,16 @@ public class RedissonLock extends RedissonBaseLock {
 
     @Override
     public boolean tryLock() {
-        return get(tryLockAsync());
+        long threadId = Thread.currentThread().getId();
+
+        // The renewal is scheduled below, after the result was received, and not when the reply arrived.
+        // A thread that is interrupted while it waits for the reply does not get the lock, also when
+        // Redis has acquired it: the lock then expires on its own instead of being renewed.
+        boolean acquired = get(getServiceManager().execute(() -> tryAcquireOnceAsync(-1, -1, null, threadId)));
+        if (acquired) {
+            scheduleExpirationRenewal(threadId);
+        }
+        return acquired;
     }
 
     <T> RFuture<T> tryLockInnerAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId, RedisStrictCommand<T> command) {
@@ -233,14 +282,31 @@ public class RedissonLock extends RedissonBaseLock {
         if (ttl == null) {
             return true;
         }
-        
-        time -= System.currentTimeMillis() - current;
+
+        scheduleWaiterRenewal(threadId);
+        boolean finished = false;
+        try {
+            time -= System.currentTimeMillis() - current;
+            boolean acquired = tryWaitForLock(time, waitTime, leaseTime, unit, threadId);
+            finished = true;
+            return acquired;
+        } finally {
+            if (!finished) {
+                acquireFailedAsync(waitTime, unit, threadId);
+            }
+            cancelWaiterRenewal(threadId);
+        }
+//        return get(tryLockAsync(waitTime, leaseTime, unit));
+    }
+
+    private boolean tryWaitForLock(long remaining, long waitTime, long leaseTime, TimeUnit unit, long threadId) throws InterruptedException {
+        long time = remaining;
         if (time <= 0) {
             acquireFailed(waitTime, unit, threadId);
             return false;
         }
-        
-        current = System.currentTimeMillis();
+
+        long current = System.currentTimeMillis();
         CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe(threadId);
         try {
             subscribeFuture.get(time, TimeUnit.MILLISECONDS);
@@ -268,9 +334,10 @@ public class RedissonLock extends RedissonBaseLock {
                 acquireFailed(waitTime, unit, threadId);
                 return false;
             }
-        
+
             while (true) {
                 long currentTime = System.currentTimeMillis();
+                Long ttl;
                 try {
                     ttl = tryAcquire(waitTime, leaseTime, unit, threadId);
                 } catch (RedisResponseTimeoutException e) {
@@ -307,7 +374,6 @@ public class RedissonLock extends RedissonBaseLock {
         } finally {
             unsubscribe(commandExecutor.getNow(subscribeFuture), threadId);
         }
-//        return get(tryLockAsync(waitTime, leaseTime, unit));
     }
 
     protected CompletableFuture<RedissonLockEntry> subscribe(long threadId) {
@@ -324,8 +390,7 @@ public class RedissonLock extends RedissonBaseLock {
     }
 
     @Override
-    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
-        super.cancelExpirationRenewal(threadId, unlockResult);
+    protected void resetLeaseTime(Boolean unlockResult) {
         if (unlockResult == null || unlockResult) {
             internalLockLeaseTime = getServiceManager().getCfg().getLockWatchdogTimeout();
         }
@@ -366,7 +431,7 @@ public class RedissonLock extends RedissonBaseLock {
                                         "return 1; " +
                                     "end; ",
                                 Arrays.asList(getRawName(), getChannelName(), getUnlockLatchName(requestId)),
-                                LockPubSub.UNLOCK_MESSAGE, internalLockLeaseTime,
+                                LockPubSub.UNLOCK_MESSAGE, getRemainingHoldLeaseTime(threadId, internalLockLeaseTime),
                                 getLockName(threadId), getSubscribeService().getPublishCommand(), timeout);
     }
 
@@ -388,10 +453,13 @@ public class RedissonLock extends RedissonBaseLock {
                 return;
             }
 
+            scheduleWaiterRenewal(currentThreadId);
             CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe(currentThreadId);
             pubSub.timeout(subscribeFuture);
             subscribeFuture.whenComplete((res, ex) -> {
                 if (ex != null) {
+                    cancelWaiterRenewal(currentThreadId);
+                    acquireFailedAsync(-1, null, currentThreadId);
                     result.completeExceptionally(ex);
                     return;
                 }
@@ -409,6 +477,8 @@ public class RedissonLock extends RedissonBaseLock {
         ttlFuture.whenComplete((ttl, e) -> {
             if (e != null) {
                 unsubscribe(entry, currentThreadId);
+                cancelWaiterRenewal(currentThreadId);
+                acquireFailedAsync(-1, null, currentThreadId);
                 result.completeExceptionally(e);
                 return;
             }
@@ -416,6 +486,7 @@ public class RedissonLock extends RedissonBaseLock {
             // lock acquired
             if (ttl == null) {
                 unsubscribe(entry, currentThreadId);
+                cancelWaiterRenewal(currentThreadId);
                 if (!result.complete(null)) {
                     unlockAsync(currentThreadId);
                 }
@@ -450,13 +521,19 @@ public class RedissonLock extends RedissonBaseLock {
 
     @Override
     public RFuture<Boolean> tryLockAsync(long threadId) {
-        return getServiceManager().execute(() -> tryAcquireOnceAsync(-1, -1, null, threadId));
+        return renewIfReceived(threadId, getServiceManager().execute(() -> tryAcquireOnceAsync(-1, -1, null, threadId)));
     }
 
     @Override
     public RFuture<Boolean> tryLockAsync(long waitTime, long leaseTime, TimeUnit unit,
             long currentThreadId) {
         CompletableFuture<Boolean> result = new CompletableFuture<>();
+        result.whenComplete((r, e) -> {
+            cancelWaiterRenewal(currentThreadId);
+            if (e != null) {
+                acquireFailedAsync(waitTime, unit, currentThreadId);
+            }
+        });
 
         AtomicLong time = new AtomicLong(unit.toMillis(waitTime));
         long currentTime = System.currentTimeMillis();
@@ -475,18 +552,24 @@ public class RedissonLock extends RedissonBaseLock {
                 return;
             }
 
+            scheduleWaiterRenewal(currentThreadId);
+            if (result.isDone()) {
+                cancelWaiterRenewal(currentThreadId);
+                acquireFailedAsync(waitTime, unit, currentThreadId);
+                return;
+            }
+
             long el = System.currentTimeMillis() - currentTime;
             time.addAndGet(-el);
             
             if (time.get() <= 0) {
-                trySuccessFalse(currentThreadId, result);
+                trySuccessFalse(waitTime, unit, currentThreadId, result);
                 return;
             }
             
             long current = System.currentTimeMillis();
             AtomicReference<Timeout> futureRef = new AtomicReference<>();
             CompletableFuture<RedissonLockEntry> subscribeFuture = subscribe(currentThreadId);
-            pubSub.timeout(subscribeFuture, time.get());
             subscribeFuture.whenComplete((r, ex) -> {
                 if (ex != null) {
                     result.completeExceptionally(ex);
@@ -505,8 +588,11 @@ public class RedissonLock extends RedissonBaseLock {
             if (!subscribeFuture.isDone()) {
                 Timeout scheduledFuture = getServiceManager().newTimeout(timeout -> {
                     if (!subscribeFuture.isDone()) {
-                        subscribeFuture.cancel(false);
-                        trySuccessFalse(currentThreadId, result);
+                        LOGGER.debug("unable to subscribe for lock acquisition, name: {}", getName());
+                        // The wait time is over before the subscription is made: the answer is false.
+                        // The subscription is stopped after the answer, so its cancel can't become the answer
+                        result.whenComplete((res, err) -> subscribeFuture.cancel(false));
+                        trySuccessFalse(waitTime, unit, currentThreadId, result);
                     }
                 }, time.get(), TimeUnit.MILLISECONDS);
                 futureRef.set(scheduledFuture);
@@ -526,7 +612,7 @@ public class RedissonLock extends RedissonBaseLock {
         
         if (time.get() <= 0) {
             unsubscribe(entry, currentThreadId);
-            trySuccessFalse(currentThreadId, result);
+            trySuccessFalse(waitTime, unit, currentThreadId, result);
             return;
         }
         
@@ -547,13 +633,23 @@ public class RedissonLock extends RedissonBaseLock {
                     }
                     return;
                 }
-                
+
+                // The result was cancelled during this attempt. The handler that removed the
+                // thread from the queue can have run before this attempt queued the thread
+                // again. Thus the thread leaves the queue once more. It does not wait for the
+                // eviction.
+                if (result.isDone()) {
+                    unsubscribe(entry, currentThreadId);
+                    acquireFailedAsync(waitTime, unit, currentThreadId);
+                    return;
+                }
+
                 long el = System.currentTimeMillis() - curr;
                 time.addAndGet(-el);
                 
                 if (time.get() <= 0) {
                     unsubscribe(entry, currentThreadId);
-                    trySuccessFalse(currentThreadId, result);
+                    trySuccessFalse(waitTime, unit, currentThreadId, result);
                     return;
                 }
 
@@ -574,6 +670,10 @@ public class RedissonLock extends RedissonBaseLock {
                         time.addAndGet(-elapsed);
                         
                         tryLockAsync(time, waitTime, leaseTime, unit, entry, result, currentThreadId);
+                        // this waiter is done, so the wake-up goes to the next listener
+                        if (result.isDone()) {
+                            entry.tryRunListener();
+                        }
                     };
                     entry.addListener(listener);
 
@@ -596,5 +696,59 @@ public class RedissonLock extends RedissonBaseLock {
         });
     }
 
+    protected RFuture<Boolean> updateLeaseTimeInnerAsync(long threadId, long leaseTime) {
+        return evalWriteSyncedNoRetryAsync(getRawName(), LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
+                "if (redis.call('hexists', KEYS[1], ARGV[1]) == 0) then " +
+                    "return 0; " +
+                "end; " +
+                "redis.call('pexpire', KEYS[1], ARGV[2]); " +
+                "return 1; ",
+                Collections.singletonList(getRawName()),
+                getLockName(threadId), leaseTime);
+    }
 
+    @Override
+    public RFuture<Boolean> updateLeaseTimeAsync(Duration leaseTime) {
+        long threadId = Thread.currentThread().getId();
+        if (isExpirationRenewalScheduled(threadId)) {
+            return new CompletableFutureWrapper<>(false);
+        }
+
+        CompletionStage<Boolean> f = updateLeaseTimeInnerAsync(threadId, leaseTime.toMillis())
+                .thenApply(updated -> {
+                    if (updated) {
+                        internalLockLeaseTime = leaseTime.toMillis();
+                    }
+                    return updated;
+                });
+        return new CompletableFutureWrapper<>(f);
+    }
+
+    @Override
+    public boolean updateLeaseTime(Duration leaseTime) {
+        return get(updateLeaseTimeAsync(leaseTime));
+    }
+
+    @Override
+    public boolean setLeaseTimeIfNotSet(Duration leaseTime) {
+        return get(setLeaseTimeIfNotSetAsync(leaseTime));
+    }
+
+    @Override
+    public RFuture<Boolean> setLeaseTimeIfNotSetAsync(Duration leaseTime) {
+        long threadId = Thread.currentThread().getId();
+        if (!isExpirationRenewalScheduled(threadId)) {
+            return new CompletableFutureWrapper<>(false);
+        }
+
+        CompletionStage<Boolean> f = updateLeaseTimeInnerAsync(threadId, leaseTime.toMillis())
+                .thenApply(updated -> {
+                    if (updated) {
+                        cancelExpirationRenewal(threadId, false);
+                        internalLockLeaseTime = leaseTime.toMillis();
+                    }
+                    return updated;
+                });
+        return new CompletableFutureWrapper<>(f);
+    }
 }

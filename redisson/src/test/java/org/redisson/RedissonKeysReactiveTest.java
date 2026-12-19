@@ -3,14 +3,15 @@ package org.redisson;
 import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import org.awaitility.Awaitility;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
-import org.redisson.api.RBucketReactive;
-import org.redisson.api.RKeysReactive;
-import org.redisson.api.RMapReactive;
+import org.redisson.api.*;
 import org.redisson.client.protocol.Time;
+import org.testcontainers.containers.GenericContainer;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -28,6 +29,23 @@ public class RedissonKeysReactiveTest extends BaseReactiveTest {
 
         assertThat(time.getSeconds()).isPositive();
         assertThat(time.getMicroseconds()).isBetween(0, 999999);
+    }
+
+    @Test
+    public void testBlessReactiveAndRx() {
+        redisson.getBucket("testBlessReactive").set("v").block();
+
+        RKeysReactive reactive = redisson.getKeys();
+        assertThat(reactive.bless("testBlessReactive").block()).isTrue();
+        assertThat(reactive.isBlessed("testBlessReactive").block()).isTrue();
+
+        assertThat(reactive.getBlessedKeys().collectList().block())
+                .containsExactlyInAnyOrder("testBlessReactive");
+        assertThat(reactive.getBlessedKeys(1).collectList().block())
+                .containsExactlyInAnyOrder("testBlessReactive");
+
+        assertThat(reactive.unbless("testBlessReactive").block()).isTrue();
+        assertThat(reactive.getBlessedKeys().collectList().block()).isEmpty();
     }
 
     @Test

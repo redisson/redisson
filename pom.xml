@@ -3,7 +3,7 @@
 
     <groupId>org.redisson</groupId>
     <artifactId>redisson-parent</artifactId>
-    <version>4.8.1-SNAPSHOT</version>
+    <version>4.9.1-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Redisson</name>
@@ -64,6 +64,7 @@
         <module>redisson-mybatis</module>
         <module>redisson-hibernate</module>
         <module>redisson-helidon</module>
+        <module>redisson-jnosql</module>
         <module>redisson-quarkus</module>
         <module>redisson-micronaut</module>
         <module>redisson-spring</module>
@@ -165,7 +166,7 @@
             <dependency>
                <groupId>org.jooq</groupId>
                <artifactId>joor</artifactId>
-               <version>0.9.15</version>
+               <version>0.9.17</version>
                <scope>test</scope>
             </dependency>
             <dependency>
@@ -192,21 +193,21 @@
             <dependency>
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
-                <version>4.2.19.Final</version>
+                <version>4.2.22.Final</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>
-                <version>2.22.3</version>
+                <version>2.22.4</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
             <dependency>
                 <groupId>tools.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>
-                <version>3.2.3</version>
+                <version>3.2.4</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -225,12 +226,16 @@
           <plugin>
                 <groupId>org.sonatype.central</groupId>
                 <artifactId>central-publishing-maven-plugin</artifactId>
-                <version>0.10.0</version>
+                <version>0.12.0</version>
                 <extensions>true</extensions>
                 <configuration>
                     <publishingServerId>central</publishingServerId>
                     <autoPublish>true</autoPublish>
                     <waitUntil>published</waitUntil>
+                    <!-- MD5 and SHA-1 are the only checksums Maven Central requires; the default (all)
+                         adds SHA-256 and SHA-512, i.e. two more files per artifact against the
+                         monthly publishing file limit. -->
+                    <checksums>required</checksums>
                 </configuration>
           </plugin>
           <plugin>

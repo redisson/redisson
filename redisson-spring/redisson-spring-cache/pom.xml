@@ -4,7 +4,7 @@
     <parent>
         <groupId>org.redisson</groupId>
         <artifactId>redisson-spring</artifactId>
-        <version>4.8.1-SNAPSHOT</version>
+        <version>4.9.1-SNAPSHOT</version>
         <relativePath>../</relativePath>
     </parent>
 
@@ -62,6 +62,7 @@
                             <goal>unpack</goal>
                         </goals>
                         <configuration>
+                            <overWriteReleases>true</overWriteReleases>
                             <artifactItems>
                                 <artifactItem>
                                     <groupId>org.springframework.boot</groupId>
@@ -131,7 +132,7 @@
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
-            <version>1.16.6</version>
+            <version>1.17.2</version>
             <scope>provided</scope>
             <optional>true</optional>
         </dependency>

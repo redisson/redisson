@@ -105,46 +105,41 @@ public class PubSubConnectionEntry {
     }
 
     // TODO optimize
-    public boolean removeListener(ChannelName channelName, EventListener msgListener) {
-        Queue<RedisPubSubListener<?>> listeners = channelListeners.get(channelName);
+    public RedisPubSubListener<?> findListener(ChannelName channelName, EventListener msgListener) {
+        Queue<RedisPubSubListener<?>> listeners = channelListeners.getOrDefault(channelName, EMPTY_QUEUE);
         for (RedisPubSubListener<?> listener : listeners) {
             if (listener instanceof PubSubMessageListener) {
                 if (((PubSubMessageListener<?>) listener).getListener() == msgListener) {
-                    removeListener(channelName, listener);
-                    return true;
+                    return listener;
                 }
             }
             if (listener instanceof PubSubPatternMessageListener) {
                 if (((PubSubPatternMessageListener<?>) listener).getListener() == msgListener) {
-                    removeListener(channelName, listener);
-                    return true;
+                    return listener;
                 }
             }
         }
-        return false;
+        return null;
     }
 
-    public boolean removeListener(ChannelName channelName, int listenerId) {
+    public RedisPubSubListener<?> findListener(ChannelName channelName, int listenerId) {
         Queue<RedisPubSubListener<?>> listeners = channelListeners.getOrDefault(channelName, EMPTY_QUEUE);
         for (RedisPubSubListener<?> listener : listeners) {
             if (listener instanceof PubSubMessageListener) {
                 if (hasId(((PubSubMessageListener<?>) listener).getListener(), listenerId)) {
-                    removeListener(channelName, listener);
-                    return true;
+                    return listener;
                 }
             }
             if (listener instanceof PubSubPatternMessageListener) {
                 if (hasId(((PubSubPatternMessageListener<?>) listener).getListener(), listenerId)) {
-                    removeListener(channelName, listener);
-                    return true;
+                    return listener;
                 }
             }
             if (hasId(listener, listenerId)) {
-                removeListener(channelName, listener);
-                return true;
+                return listener;
             }
         }
-        return false;
+        return null;
     }
 
     private boolean hasId(EventListener listener, int listenerId) {
@@ -202,7 +197,17 @@ public class PubSubConnectionEntry {
                 return;
             }
 
-            pm.complete(r);
+            if (!pm.complete(r)) {
+                // The caller stopped waiting while SUBSCRIBE was on its way, so nobody holds this subscription.
+                // Its listeners are removed here, while the channel lock is still held.
+                // Then the channels left without a listener are unsubscribed
+                for (ChannelName channelName : channelNames) {
+                    for (RedisPubSubListener<?> listener : listeners) {
+                        removeListener(channelName, listener);
+                    }
+                }
+                subscribeService.removeListenerAsync(SUBSCRIBE2UNSUBSCRIBE.get(type), channelNames);
+            }
         });
 
         CompletableFuture<Void> subscribeFuture = addListeners(channelNames, pp, type, lock, listeners);

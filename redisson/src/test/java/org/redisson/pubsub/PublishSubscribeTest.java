@@ -1,6 +1,7 @@
 package org.redisson.pubsub;
 
 import mockit.Injectable;
+import mockit.Invocation;
 import mockit.Expectations;
 import mockit.Mock;
 import mockit.MockUp;
@@ -85,6 +86,142 @@ public class PublishSubscribeTest {
         thread3.join();
         assertTrue(secondPromise.isDone());
         assertFalse(secondPromise.isCompletedExceptionally());
+    }
+
+    @Test
+    public void testSubscriptionReleasedIfCallerStopsWaitingBeforeHandover(@Mocked PubSubConnectionEntry connectionEntry) {
+        ChannelName channelName = new ChannelName("redisson_lock__channel__test");
+        AtomicReference<CompletableFuture<PubSubConnectionEntry>> sRef = new AtomicReference<>();
+        new MockUp<PublishSubscribeService>() {
+
+            @Mock
+            AsyncSemaphore getSemaphore(ChannelName channelName) {
+                return new AsyncSemaphore(1);
+            }
+
+            @Mock
+            CompletableFuture<PubSubConnectionEntry> subscribeNoTimeout(
+                    Codec codec, String channelName,
+                    AsyncSemaphore semaphore, RedisPubSubListener<?>... listeners) {
+                sRef.set(new CompletableFuture<>());
+                return sRef.get();
+            }
+        };
+        new Expectations() {{
+            publishSubscribeService.unsubscribeLocked((ChannelName) any);
+            result = CompletableFuture.completedFuture(null);
+        }};
+
+        CompletableFuture<RedissonLockEntry> newPromise = lockPubSub.subscribe("test", channelName.toString());
+        // the subscription is made, and the caller stops waiting before it is handed over
+        sRef.get().whenComplete((r, e) -> newPromise.cancel(false));
+        sRef.get().complete(connectionEntry);
+
+        assertTrue(newPromise.isCancelled());
+        // the caller's hold was the only one: the channel is unsubscribed
+        new Verifications() {{
+            publishSubscribeService.unsubscribeLocked(channelName);
+            times = 1;
+        }};
+    }
+
+    @Test
+    public void testHoldReleasedIfJoiningCallerStopsWaitingBeforeHandover(@Mocked PubSubConnectionEntry connectionEntry) {
+        String channel = "redisson_lock__channel__test";
+        AsyncSemaphore channelLock = new AsyncSemaphore(1);
+        AtomicReference<CompletableFuture<PubSubConnectionEntry>> sRef = new AtomicReference<>();
+        new MockUp<PublishSubscribeService>() {
+
+            @Mock
+            AsyncSemaphore getSemaphore(ChannelName channelName) {
+                return channelLock;
+            }
+
+            @Mock
+            CompletableFuture<PubSubConnectionEntry> subscribeNoTimeout(
+                    Codec codec, String channelName,
+                    AsyncSemaphore semaphore, RedisPubSubListener<?>... listeners) {
+                sRef.set(new CompletableFuture<>());
+                return sRef.get();
+            }
+        };
+        new Expectations() {{
+            publishSubscribeService.unsubscribeLocked((ChannelName) any);
+            result = CompletableFuture.completedFuture(null);
+        }};
+
+        // the first caller makes the subscription. The fake doesn't release the channel lock, so it stays taken
+        CompletableFuture<RedissonLockEntry> first = lockPubSub.subscribe("test", channel);
+        sRef.get().complete(connectionEntry);
+        RedissonLockEntry entry = first.join();
+
+        // the second caller queues for the channel lock and stops waiting right after the isDone() check
+        AtomicReference<CompletableFuture<RedissonLockEntry>> secondRef = new AtomicReference<>();
+        new MockUp<RedissonLockEntry>() {
+            @Mock
+            void acquire(Invocation invocation, int permits) {
+                if (secondRef.get() != null) {
+                    secondRef.get().cancel(false);
+                }
+                invocation.proceed(permits);
+            }
+        };
+        CompletableFuture<RedissonLockEntry> second = lockPubSub.subscribe("test", channel);
+        secondRef.set(second);
+        channelLock.release();
+        assertTrue(second.isCancelled());
+
+        // the first caller leaves: nobody holds the entry, and the channel is unsubscribed
+        lockPubSub.unsubscribe(entry, "test", channel);
+        assertEquals(0, entry.acquired());
+        new Verifications() {{
+            publishSubscribeService.unsubscribeLocked(new ChannelName(channel));
+            times = 1;
+        }};
+    }
+
+    @Test
+    public void testCallerIsNotFailedByAnotherCallerThatStopsWaiting(@Mocked PubSubConnectionEntry connectionEntry) {
+        String channel = "redisson_lock__channel__test";
+        AsyncSemaphore channelLock = new AsyncSemaphore(1);
+        AtomicReference<CompletableFuture<RedissonLockEntry>> firstRef = new AtomicReference<>();
+        AtomicReference<CompletableFuture<RedissonLockEntry>> secondRef = new AtomicReference<>();
+        new MockUp<PublishSubscribeService>() {
+
+            @Mock
+            AsyncSemaphore getSemaphore(ChannelName channelName) {
+                return channelLock;
+            }
+
+            @Mock
+            CompletableFuture<PubSubConnectionEntry> subscribeNoTimeout(
+                    Codec codec, String channelName,
+                    AsyncSemaphore semaphore, RedisPubSubListener<?>... listeners) throws InterruptedException {
+                // as the service does for a channel that is already subscribed on the connection:
+                // the subscription is complete and the channel lock is released before this method returns
+                CompletableFuture<PubSubConnectionEntry> s = CompletableFuture.completedFuture(connectionEntry);
+                semaphore.release();
+
+                // the first caller's wait time ends, and a second caller takes the channel lock on another thread
+                firstRef.get().cancel(false);
+                Thread other = new Thread(() -> secondRef.set(lockPubSub.subscribe("test", channel)));
+                other.start();
+                other.join();
+                return s;
+            }
+        };
+
+        // the channel lock is taken, so the first caller queues and has its future before its turn comes
+        channelLock.acquire().join();
+        CompletableFuture<RedissonLockEntry> first = lockPubSub.subscribe("test", channel);
+        firstRef.set(first);
+        channelLock.release();
+
+        assertTrue(first.isCancelled());
+        // the second caller didn't stop waiting: it gets the subscription and holds it alone
+        assertTrue(secondRef.get().isDone());
+        assertFalse(secondRef.get().isCompletedExceptionally());
+        assertEquals(1, secondRef.get().join().acquired());
     }
 
     @Test

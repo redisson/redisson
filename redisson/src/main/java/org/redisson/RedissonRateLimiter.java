@@ -367,6 +367,12 @@ public final class RedissonRateLimiter extends RedissonExpirable implements RRat
 
     @Override
     public RFuture<Boolean> trySetRateAsync(RateType type, long rate, Duration rateInterval, Duration keepAliveTime) {
+        if (rate <= 0) {
+            throw new IllegalArgumentException("Rate can't be negative or zero");
+        }
+        if (rateInterval.isZero() || rateInterval.isNegative()) {
+            throw new IllegalArgumentException("Rate interval can't be negative or zero");
+        }
         if (!keepAliveTime.equals(Duration.ZERO) && keepAliveTime.toMillis() < rateInterval.toMillis()) {
             throw new IllegalArgumentException("The parameter keepAliveTime should be greater than or equal to rateInterval");
         }
@@ -405,6 +411,12 @@ public final class RedissonRateLimiter extends RedissonExpirable implements RRat
 
     @Override
     public RFuture<Void> setRateAsync(RateType type, long rate, Duration rateInterval, Duration keepAliveTime) {
+        if (rate <= 0) {
+            throw new IllegalArgumentException("Rate can't be negative or zero");
+        }
+        if (rateInterval.isZero() || rateInterval.isNegative()) {
+            throw new IllegalArgumentException("Rate interval can't be negative or zero");
+        }
         if (!keepAliveTime.isZero() && keepAliveTime.toMillis() < rateInterval.toMillis()) {
             throw new IllegalArgumentException("The parameter keepAliveTime should be greater than or equal to rateInterval");
         }
@@ -461,6 +473,12 @@ public final class RedissonRateLimiter extends RedissonExpirable implements RRat
     private RFuture<Boolean> setOrUpdateAsync(RateLimiterArgs args, boolean requireExist) {
         RateLimiterParams params = (RateLimiterParams) args;
 
+        if (params.getRate() <= 0) {
+            throw new IllegalArgumentException("Rate can't be negative or zero");
+        }
+        if (params.getRateInterval().isZero() || params.getRateInterval().isNegative()) {
+            throw new IllegalArgumentException("Rate interval can't be negative or zero");
+        }
         if (!params.getKeepAliveTime().isZero() && params.getKeepAliveTime().toMillis() < params.getRateInterval().toMillis()) {
             throw new IllegalArgumentException("The parameter keepAliveTime should be greater than or equal to rateInterval");
         }
@@ -623,6 +641,11 @@ public final class RedissonRateLimiter extends RedissonExpirable implements RRat
     public RFuture<Boolean> expireAsync(long timeToLive, TimeUnit timeUnit, String param, String... keys) {
         return super.expireAsync(timeToLive, timeUnit, param,
                                     getRawName(), getValueName(), getClientValueName(), getPermitsName(), getClientPermitsName());
+    }
+
+    @Override
+    protected RFuture<Boolean> blessKeysAsync(String subcommand, String... keys) {
+        return super.blessKeysAsync(subcommand, getRawName(), getValueName(), getClientValueName(), getPermitsName(), getClientPermitsName());
     }
 
     @Override

@@ -1,28 +1,53 @@
 package org.redisson;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import net.bytebuddy.utility.RandomString;
+import nl.altindag.log.LogCaptor;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.*;
 import org.redisson.api.BatchOptions.ExecutionMode;
+import org.redisson.api.geo.GeoPosition;
+import org.redisson.api.geo.GeoSearchArgs;
+import org.redisson.api.geo.GeoUnit;
 import org.redisson.api.map.MapWriter;
 import org.redisson.api.redisnode.RedisNodes;
+import org.redisson.api.search.index.FieldIndex;
+import org.redisson.api.search.index.IndexInfo;
+import org.redisson.api.search.index.IndexOptions;
+import org.redisson.api.search.index.IndexType;
+import org.redisson.api.stream.AutoClaimResult;
+import org.redisson.api.stream.PendingResult;
+import org.redisson.api.stream.StreamAddArgs;
+import org.redisson.api.stream.StreamCreateGroupArgs;
+import org.redisson.api.stream.StreamMessageId;
+import org.redisson.api.stream.StreamReadGroupArgs;
 import org.redisson.client.*;
 import org.redisson.client.codec.StringCodec;
+import org.redisson.client.handler.CommandDecoder;
+import org.redisson.client.handler.CommandsQueue;
 import org.redisson.client.protocol.RedisCommands;
+import org.redisson.client.protocol.RedisStrictCommand;
 import org.redisson.client.protocol.Time;
 import org.redisson.cluster.ClusterNodeInfo;
 import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.command.BatchPromise;
 import org.redisson.config.Config;
+import org.redisson.config.Protocol;
 import org.redisson.config.SubscriptionMode;
+import org.redisson.connection.MasterSlaveEntry;
 import org.testcontainers.containers.ContainerState;
+import org.testcontainers.containers.GenericContainer;
 
 import java.time.Duration;
 import java.util.*;
@@ -34,6 +59,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.awaitility.Awaitility.await;
 
 public class RedissonBatchTest extends RedisDockerTest {
@@ -84,6 +111,65 @@ public class RedissonBatchTest extends RedisDockerTest {
             assertThat(secondTime.getMicroseconds()).isBetween(0, 999999);
             assertThat(result.getResponses().toArray()).containsExactly(firstTime, secondTime);
         });
+    }
+
+    @ParameterizedTest
+    @EnumSource(ExecutionMode.class)
+    public void testNestedReplies(ExecutionMode executionMode) {
+        RStream<String, String> stream = redisson.getStream("stream", StringCodec.INSTANCE);
+        stream.add(StreamAddArgs.entry("field", "value1"));
+        stream.add(StreamAddArgs.entry("field", "value2"));
+        stream.createGroup(StreamCreateGroupArgs.name("group").id(StreamMessageId.ALL));
+        RGeo<String> geo = redisson.getGeo("geo", StringCodec.INSTANCE);
+        geo.add(13.361389, 38.115556, "Palermo");
+        GeoSearchArgs search = GeoSearchArgs.from(13.36, 38.11).radius(10, GeoUnit.KILOMETERS);
+        redisson.getSearch().createIndex("index", IndexOptions.defaults().on(IndexType.HASH).prefix("doc:"),
+                FieldIndex.text("title"));
+
+        RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(executionMode));
+        RStreamAsync<String, String> batchStream = batch.getStream("stream", StringCodec.INSTANCE);
+        RGeoAsync<String> batchGeo = batch.getGeo("geo", StringCodec.INSTANCE);
+        RFuture<Map<StreamMessageId, Map<String, String>>> range = batchStream.rangeAsync(StreamMessageId.MIN, StreamMessageId.MAX);
+        RFuture<Map<StreamMessageId, Map<String, String>>> read = batchStream.readGroupAsync("group", "consumer",
+                StreamReadGroupArgs.neverDelivered());
+        RFuture<AutoClaimResult<String, String>> claim = batchStream.autoClaimAsync("group", "other", 0,
+                TimeUnit.MILLISECONDS, StreamMessageId.MIN, 10);
+        RFuture<PendingResult> pending = batchStream.getPendingInfoAsync("group");
+        RFuture<Map<String, GeoPosition>> position = batchGeo.posAsync("Palermo");
+        RFuture<Map<String, GeoPosition>> found = batchGeo.searchWithPositionAsync(search);
+        RFuture<IndexInfo> info = batch.getSearch().infoAsync("index");
+        batch.execute();
+
+        Map<StreamMessageId, Map<String, String>> entries = stream.range(StreamMessageId.MIN, StreamMessageId.MAX);
+        assertThat(entries).hasSize(2);
+        assertThat(range.toCompletableFuture().join()).isEqualTo(entries);
+        assertThat(read.toCompletableFuture().join()).isEqualTo(entries);
+        assertThat(claim.toCompletableFuture().join().getMessages()).isEqualTo(entries);
+        assertThat(pending.toCompletableFuture().join().getConsumerNames()).containsExactly(entry("other", 2L));
+        assertThat(position.toCompletableFuture().join()).isEqualTo(geo.pos("Palermo"));
+        assertThat(found.toCompletableFuture().join()).isEqualTo(geo.searchWithPosition(search));
+        assertThat(info.toCompletableFuture().join().getName()).isEqualTo("index");
+    }
+
+    @ParameterizedTest
+    @EnumSource(ExecutionMode.class)
+    public void testAutoClaimTwice(ExecutionMode executionMode) {
+        RStream<String, String> stream = redisson.getStream("stream", StringCodec.INSTANCE);
+        StreamMessageId id = stream.add(StreamAddArgs.entry("field", "value"));
+        stream.createGroup(StreamCreateGroupArgs.name("group").id(StreamMessageId.ALL));
+        stream.readGroup("group", "consumer", StreamReadGroupArgs.neverDelivered());
+
+        RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(executionMode));
+        RStreamAsync<String, String> batchStream = batch.getStream("stream", StringCodec.INSTANCE);
+        RFuture<AutoClaimResult<String, String>> first = batchStream.autoClaimAsync("group", "first", 0,
+                TimeUnit.MILLISECONDS, StreamMessageId.MIN, 10);
+        RFuture<AutoClaimResult<String, String>> second = batchStream.autoClaimAsync("group", "second", 0,
+                TimeUnit.MILLISECONDS, StreamMessageId.MIN, 10);
+        batch.execute();
+
+        assertThat(first.toCompletableFuture().join().getMessages()).containsOnlyKeys(id);
+        assertThat(second.toCompletableFuture().join().getMessages()).containsOnlyKeys(id);
+        assertThat(stream.getPendingInfo("group").getConsumerNames()).containsExactly(entry("second", 1L));
     }
 
     public static Iterable<Object[]> data() {
@@ -359,6 +445,69 @@ public class RedissonBatchTest extends RedisDockerTest {
         assertThat(randomKeyInBatch).isEqualTo(randomKey);
     }
 
+    @ParameterizedTest
+    @EnumSource(value = ExecutionMode.class, names = {"IN_MEMORY", "IN_MEMORY_ATOMIC"})
+    public void testBatchReadRandomAfterWrite(ExecutionMode executionMode) {
+        String value = RandomString.make(512 * 1024);
+        for (int i = 0; i < 20; i++) {
+            redisson.getKeys().flushall();
+
+            RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(executionMode));
+            batch.getBucket("key").setAsync(value);
+            RFuture<String> randomKey = batch.getKeys().randomKeyAsync();
+            batch.execute();
+
+            assertThat(randomKey.toCompletableFuture().join()).isEqualTo("key");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ExecutionMode.class)
+    public void testBatchRandomKeyInCluster(ExecutionMode executionMode) {
+        testInCluster(client -> {
+            client.getKeys().flushall();
+            client.getBucket("key").set("value");
+            for (int i = 0; i < 10; i++) {
+                RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(executionMode));
+                RFuture<String> randomKey = batch.getKeys().randomKeyAsync();
+                BatchResult<?> result = batch.execute();
+
+                String key = randomKey.toCompletableFuture().orTimeout(5, TimeUnit.SECONDS).join();
+                assertThat(key).isIn("key", null);
+                assertThat((List<Object>) result.getResponses()).containsExactly(key);
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(ExecutionMode.class)
+    public void testBatchReadEntries(ExecutionMode executionMode) {
+        redisson.getKeys().flushall();
+        redisson.getBucket("key").set("value");
+
+        RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(executionMode));
+        batch.getBucket("key").getAsync();
+        batch.getKeys().randomKeyAsync();
+        batch.getKeys().countAsync();
+        BatchResult<?> result = batch.execute();
+
+        assertThat((List<Object>) result.getResponses()).containsExactly("value", "key", 1L);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ExecutionMode.class, names = {"IN_MEMORY", "IN_MEMORY_ATOMIC", "REDIS_WRITE_ATOMIC"})
+    public void testBatchWriteEntries(ExecutionMode executionMode) {
+        redisson.getKeys().flushall();
+        redisson.getBucket("before").set("1");
+
+        RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(executionMode));
+        batch.getKeys().flushdbAsync();
+        batch.getBucket("after").setAsync("2");
+        batch.execute();
+
+        assertThat(redisson.getKeys().getKeys()).containsExactly("after");
+    }
+
 	public RFuture<BatchResult<?>> executeBatch(RedissonClient client, BatchOptions batchOptions) {
 		RBatch batch = client.createBatch(batchOptions);
 		for (int i = 0; i < 100000; i++) {
@@ -555,6 +704,26 @@ public class RedissonBatchTest extends RedisDockerTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"IN_MEMORY, false", "IN_MEMORY, true", "IN_MEMORY_ATOMIC, false", "IN_MEMORY_ATOMIC, true"})
+    public void testSyncAOFDisabledRunsCommandsOnce(ExecutionMode mode, boolean skipResult) {
+        // The container runs without AOF: WAITAOF fails after Redis has run the commands of the batch.
+        BatchOptions options = BatchOptions.defaults()
+                .executionMode(mode)
+                .syncAOF(1, 1, Duration.ofSeconds(1));
+        if (skipResult) {
+            options.skipResult();
+        }
+
+        RBatch batch = redisson.createBatch(options);
+        batch.getAtomicLong("counter").incrementAndGetAsync();
+
+        assertThatThrownBy(batch::execute)
+                .isInstanceOf(RedisWaitException.class)
+                .hasMessageContaining("appendonly is disabled");
+        assertThat(redisson.getAtomicLong("counter").get()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
     @MethodSource("data")
     public void testSyncSlavesAOF(BatchOptions batchOptions) {
         testInCluster(r -> {
@@ -654,6 +823,229 @@ public class RedissonBatchTest extends RedisDockerTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"IN_MEMORY, false", "IN_MEMORY_ATOMIC, false", "REDIS_WRITE_ATOMIC, false",
+            "IN_MEMORY, true", "IN_MEMORY_ATOMIC, true", "REDIS_WRITE_ATOMIC, true"})
+    @Timeout(20)
+    public void testSkipResultWhenClientReplyIsRejected(ExecutionMode executionMode, boolean renamed) throws Exception {
+        String[] params = renamed ? new String[]{"--rename-command", "CLIENT", "HIDDENCLIENT"} : new String[0];
+        try (GenericContainer<?> container = createContainer(params)) {
+            container.start();
+            Config config = createConfig(container);
+            config.useSingleServer().setConnectionMinimumIdleSize(1).setConnectionPoolSize(1)
+                    .setPingConnectionInterval(0).setTimeout(2000).setRetryAttempts(0);
+            if (!renamed) {
+                assertThat(container.execInContainer("redis-cli", "ACL", "SETUSER", "limited", "on", ">password",
+                        "~*", "+@all", "-client|reply").getStdout()).contains("OK");
+                config.useSingleServer().setUsername("limited").setPassword("password");
+            }
+            RedissonClient client = Redisson.create(config);
+            try (LogCaptor logs = LogCaptor.forClass(CommandDecoder.class)) {
+                client.getAtomicLong("rejected:counter").set(42);
+                int batches = !renamed && executionMode == ExecutionMode.IN_MEMORY ? 2000 : 1;
+                for (int i = 0; i < batches; i++) {
+                    RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(executionMode)
+                            .skipResult().retryAttempts(0).responseTimeout(2, TimeUnit.SECONDS));
+                    batch.getBucket("rejected:key", StringCodec.INSTANCE).setAsync("value");
+                    batch.getAtomicLong("rejected:writes").incrementAndGetAsync();
+                    if (executionMode == ExecutionMode.REDIS_WRITE_ATOMIC) {
+                        assertThatThrownBy(() -> batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
+                                .hasCauseInstanceOf(RedisException.class).cause().hasMessageContaining("EXECABORT")
+                                .rootCause().hasMessageContaining(renamed ? "unknown command" : "NOPERM")
+                                .hasMessageContaining(renamed ? "CLIENT" : "client|reply");
+                    } else {
+                        BatchResult<?> result = batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                        assertThat(result.getResponses()).isEmpty();
+                    }
+                }
+
+                // The single pooled connection must remain aligned for typed replies after the failure.
+                assertThat(client.getAtomicLong("rejected:counter").get()).isEqualTo(42);
+                assertThat(client.getBucket("rejected:key", StringCodec.INSTANCE).get())
+                        .isEqualTo(executionMode == ExecutionMode.REDIS_WRITE_ATOMIC ? null : "value");
+                assertThat(client.getAtomicLong("rejected:writes").get())
+                        .isEqualTo(executionMode == ExecutionMode.REDIS_WRITE_ATOMIC ? 0 : batches);
+
+                if (executionMode != ExecutionMode.REDIS_WRITE_ATOMIC) {
+                    RBatch invalidBatch = client.createBatch(BatchOptions.defaults().executionMode(executionMode)
+                            .skipResult().retryAttempts(0).responseTimeout(2, TimeUnit.SECONDS));
+                    invalidBatch.getAtomicLong("rejected:key").incrementAndGetAsync();
+                    invalidBatch.getAtomicLong("rejected:writes").incrementAndGetAsync();
+                    assertThatThrownBy(() -> invalidBatch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
+                            .hasRootCauseInstanceOf(RedisException.class).hasStackTraceContaining("not an integer");
+                    assertThat(client.getAtomicLong("rejected:writes").get()).isEqualTo(batches + 1);
+                    assertThat(client.getBucket("rejected:key", StringCodec.INSTANCE).get()).isEqualTo("value");
+                }
+                assertThat(logs.getWarnLogs()).satisfiesExactly(message -> assertThat(message)
+                        .contains("CLIENT REPLY OFF", renamed ? "unknown command" : "NOPERM"));
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void testSkipResultWhenNodeBecomesReplicaBeforeExec() throws Exception {
+        try (GenericContainer<?> container = createContainer()) {
+            container.start();
+            Config config = createConfig(container);
+            config.useSingleServer().setConnectionMinimumIdleSize(1).setConnectionPoolSize(1)
+                    .setPingConnectionInterval(0).setTimeout(2000).setRetryAttempts(0);
+            RedissonClient client = Redisson.create(config);
+            try {
+                client.getAtomicLong("replica:counter").set(42);
+                RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(ExecutionMode.REDIS_WRITE_ATOMIC)
+                        .skipResult().retryAttempts(0).responseTimeout(2, TimeUnit.SECONDS));
+                RFuture<Void> write = batch.getBucket("replica:key", StringCodec.INSTANCE).setAsync("value");
+                ((BatchPromise<?>) write.toCompletableFuture()).getSentPromise().get(5, TimeUnit.SECONDS);
+                // Only this isolated test node changes role; the queued SET has not executed yet.
+                assertThat(container.execInContainer("redis-cli", "REPLICAOF", "127.0.0.1", "1")
+                        .getStdout()).contains("OK");
+                assertThatThrownBy(() -> batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS))
+                        .hasRootCauseInstanceOf(RedisException.class).hasStackTraceContaining("READONLY");
+                assertThat(client.getAtomicLong("replica:counter").get()).isEqualTo(42);
+                assertThat(client.getBucket("replica:key", StringCodec.INSTANCE).get()).isNull();
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ExecutionMode.class, names = {"IN_MEMORY", "IN_MEMORY_ATOMIC", "REDIS_WRITE_ATOMIC"})
+    @Timeout(15)
+    public void testSkipResultWithFragmentedReplies(ExecutionMode executionMode) throws Exception {
+        AtomicBoolean fragmentReplies = new AtomicBoolean();
+        AtomicInteger fragmentedBytes = new AtomicInteger();
+        Config config = createConfig();
+        config.useSingleServer()
+                .setConnectionMinimumIdleSize(1)
+                .setConnectionPoolSize(1)
+                .setPingConnectionInterval(50)
+                .setTimeout(2000)
+                .setRetryAttempts(0);
+        config.setNettyHook(new DefaultNettyHook() {
+            @Override
+            public void afterChannelInitialization(Channel channel) {
+                if (channel.pipeline().get(CommandsQueue.class) == null) {
+                    return;
+                }
+                channel.pipeline().addBefore(channel.pipeline().context(CommandDecoder.class).name(),
+                        "fragment-batch-replies", new ChannelInboundHandlerAdapter() {
+                            @Override
+                            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                if (!fragmentReplies.get() || !(msg instanceof ByteBuf)) {
+                                    ctx.fireChannelRead(msg);
+                                    return;
+                                }
+                                ByteBuf replies = (ByteBuf) msg;
+                                try {
+                                    // Preserve Redis's actual bytes and order; TCP can split at any byte.
+                                    while (replies.isReadable()) {
+                                        fragmentedBytes.incrementAndGet();
+                                        ctx.fireChannelRead(replies.readRetainedSlice(1));
+                                    }
+                                } finally {
+                                    replies.release();
+                                }
+                            }
+                        });
+            }
+        });
+        RedissonClient client = Redisson.create(config);
+        try {
+            client.getAtomicLong("fragmented:counter").set(42);
+            fragmentReplies.set(true);
+            RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(executionMode)
+                    .skipResult().retryAttempts(0).responseTimeout(2, TimeUnit.SECONDS));
+            batch.getBucket("fragmented:key", StringCodec.INSTANCE).setAsync("value");
+            batch.executeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertThat(fragmentedBytes.get()).isPositive();
+            assertThat(client.getBucket("fragmented:key", StringCodec.INSTANCE).get()).isEqualTo("value");
+            assertThat(client.getAtomicLong("fragmented:counter").get()).isEqualTo(42);
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    @Timeout(15)
+    public void testPushMessageBetweenReplies(boolean skipResult, boolean fragmented) throws Exception {
+        AtomicBoolean fragmentReplies = new AtomicBoolean();
+        AtomicInteger fragmentedBytes = new AtomicInteger();
+        Config config = createConfig();
+        config.setProtocol(Protocol.RESP3);
+        config.useSingleServer()
+                .setConnectionMinimumIdleSize(1)
+                .setConnectionPoolSize(1)
+                .setRetryAttempts(0);
+        config.setNettyHook(new DefaultNettyHook() {
+            @Override
+            public void afterChannelInitialization(Channel channel) {
+                if (channel.pipeline().get(CommandsQueue.class) == null) {
+                    return;
+                }
+                channel.pipeline().addBefore(channel.pipeline().context(CommandDecoder.class).name(),
+                        "fragment-batch-replies", new ChannelInboundHandlerAdapter() {
+                            @Override
+                            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                if (!fragmentReplies.get() || !(msg instanceof ByteBuf)) {
+                                    ctx.fireChannelRead(msg);
+                                    return;
+                                }
+                                ByteBuf replies = (ByteBuf) msg;
+                                try {
+                                    while (replies.isReadable()) {
+                                        fragmentedBytes.incrementAndGet();
+                                        ctx.fireChannelRead(replies.readRetainedSlice(1));
+                                    }
+                                } finally {
+                                    replies.release();
+                                }
+                            }
+                        });
+            }
+        });
+        String key = "push:" + skipResult + ":" + fragmented;
+        RedissonClient client = Redisson.create(config);
+        try {
+            // the only command connection of the client tracks the key
+            MasterSlaveEntry entry = ((Redisson) client).getCommandExecutor().getConnectionManager().getEntrySet().iterator().next();
+            RedisConnection connection = entry.connectionWriteOp(RedisCommands.CLIENT_TRACKING).get(5, TimeUnit.SECONDS);
+            connection.sync(RedisCommands.CLIENT_TRACKING, "ON");
+            entry.releaseWrite(connection);
+            client.getBucket(key, StringCodec.INSTANCE).get();
+
+            fragmentReplies.set(fragmented);
+            BatchOptions options = BatchOptions.defaults();
+            if (skipResult) {
+                options.skipResult();
+            }
+            // Redis invalidates the key right after it's set, also while replies are off:
+            // the push message stands between the replies of the batch or before the reply which follows it
+            RBatch batch = client.createBatch(options);
+            batch.getBucket(key, StringCodec.INSTANCE).setAsync("1");
+            batch.getBucket(key, StringCodec.INSTANCE).getAsync();
+            batch.getAtomicLong(key + ":counter").incrementAndGetAsync();
+            CompletableFuture<? extends BatchResult<?>> executed = batch.executeAsync().toCompletableFuture();
+            // sent over the same connection before the replies of the batch are read
+            RFuture<Long> counter = client.getAtomicLong(key + ":counter").incrementAndGetAsync();
+
+            BatchResult<?> result = executed.get(5, TimeUnit.SECONDS);
+            if (!skipResult) {
+                assertThat((List<Object>) result.getResponses()).containsExactly(null, "1", 1L);
+            }
+            assertThat(counter.toCompletableFuture().get(5, TimeUnit.SECONDS)).isEqualTo(2);
+            assertThat(client.getBucket(key, StringCodec.INSTANCE).get()).isEqualTo("1");
+            assertThat(fragmentedBytes.get() > 0).isEqualTo(fragmented);
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void testPingDuringLongBatchExecution(boolean skipResult) {
         Config config = createConfig();
@@ -749,6 +1141,34 @@ public class RedissonBatchTest extends RedisDockerTest {
         });
     }
 
+
+    @ParameterizedTest
+    @EnumSource(value = ExecutionMode.class, names = {"REDIS_READ_ATOMIC", "REDIS_WRITE_ATOMIC"})
+    public void testAtomicBatchDiscard(ExecutionMode executionMode) {
+        Config config = createConfig();
+        config.useSingleServer()
+                .setConnectionMinimumIdleSize(1)
+                .setConnectionPoolSize(1);
+        RedissonClient client = Redisson.create(config);
+        try {
+            client.getBucket("key", StringCodec.INSTANCE).set("value");
+
+            RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(executionMode));
+            batch.getBucket("key", StringCodec.INSTANCE).getAsync();
+            if (executionMode == ExecutionMode.REDIS_WRITE_ATOMIC) {
+                batch.getBucket("key", StringCodec.INSTANCE).setAsync("changed");
+            }
+            batch.discard();
+
+            assertThat(client.getBucket("key", StringCodec.INSTANCE).get()).isEqualTo("value");
+
+            RBatch next = client.createBatch(BatchOptions.defaults().executionMode(executionMode));
+            next.getBucket("key", StringCodec.INSTANCE).getAsync();
+            assertThat((List<Object>) next.execute().getResponses()).containsExactly("value");
+        } finally {
+            client.shutdown();
+        }
+    }
 
     @ParameterizedTest
     @MethodSource("data")
@@ -881,6 +1301,64 @@ public class RedissonBatchTest extends RedisDockerTest {
         BatchResult<?> r = batch.execute();
         assertThat((List<Object>)r.getResponses()).containsExactly(true);
 
+        redisson.shutdown();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ExecutionMode.class, names = {"REDIS_READ_ATOMIC", "REDIS_WRITE_ATOMIC"})
+    public void testBatchPingWhileQueued(ExecutionMode executionMode) throws InterruptedException {
+        Config config = createConfig();
+        config.useSingleServer()
+                .setPingConnectionInterval(100)
+                .setClientName("batch-ping");
+        RedissonClient redisson = Redisson.create(config);
+        redisson.getBucket("test").set("1232");
+
+        RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(executionMode));
+        batch.getBucket("test").getAsync();
+        Thread.sleep(500);
+        BatchResult<?> r = batch.execute();
+        assertThat((List<Object>) r.getResponses()).containsExactly("1232");
+
+        RedisClientConfig clientConfig = new RedisClientConfig();
+        clientConfig.setAddress(config.useSingleServer().getAddress());
+        RedisClient client = RedisClient.create(clientConfig);
+        RedisConnection connection = client.connect();
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            List<String> clients = connection.sync(StringCodec.INSTANCE, RedisCommands.CLIENT_LIST);
+            assertThat(clients).anyMatch(c -> c.contains("name=batch-ping"));
+            assertThat(clients).filteredOn(c -> c.contains("name=batch-ping")).noneMatch(c -> c.contains("cmd=exec"));
+        });
+        client.shutdown();
+        redisson.shutdown();
+    }
+
+    @Test
+    public void testBatchPingAfterFailedDiscard() throws InterruptedException {
+        Config config = createConfig();
+        config.useSingleServer()
+                .setPingConnectionInterval(100)
+                .setTimeout(200)
+                .setRetryAttempts(0)
+                .setClientName("discard-ping");
+        RedissonClient redisson = Redisson.create(config);
+
+        RedisClientConfig clientConfig = new RedisClientConfig();
+        clientConfig.setAddress(config.useSingleServer().getAddress());
+        RedisClient client = RedisClient.create(clientConfig);
+        RedisConnection connection = client.connect();
+
+        RBatch batch = redisson.createBatch(BatchOptions.defaults().executionMode(ExecutionMode.REDIS_WRITE_ATOMIC));
+        batch.getBucket("test").setAsync("1");
+        Thread.sleep(300);
+        connection.sync(new RedisStrictCommand<Void>("CLIENT", "PAUSE"), 1000);
+        assertThatThrownBy(batch::discard).isInstanceOf(RedisException.class);
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            List<String> clients = connection.sync(StringCodec.INSTANCE, RedisCommands.CLIENT_LIST);
+            assertThat(clients).filteredOn(c -> c.contains("name=discard-ping")).noneMatch(c -> c.contains("cmd=discard"));
+        });
+        client.shutdown();
         redisson.shutdown();
     }
 

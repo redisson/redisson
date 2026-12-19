@@ -15,13 +15,15 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import io.quarkus.arc.Arc;
 import io.quarkus.cache.CacheResult;
-import io.quarkus.test.QuarkusUnitTest;
+import io.quarkus.test.QuarkusExtensionTest;
+import io.quarkus.test.common.WithTestResource;
 import org.redisson.api.RedissonClient;
 
+@WithTestResource(RedisTestResource.class)
 public class MultipleCachesTest {
 
     @RegisterExtension
-    static final QuarkusUnitTest TEST = new QuarkusUnitTest()
+    static final QuarkusExtensionTest TEST = new QuarkusExtensionTest()
             .withApplicationRoot(jar -> jar.addClasses(CachedService.class))
             .overrideConfigKey("quarkus.cache.redis.cache2.prefix", "dummy");
 
@@ -31,12 +33,12 @@ public class MultipleCachesTest {
     @Test
     public void test() {
         RedissonClient redisson = Arc.container().select(RedissonClient.class).get();
-        long s1 = redisson.getKeys().count();
 
         String key1FromCache1 = cachedService.cache1("1");
         assertEquals(key1FromCache1, cachedService.cache1("1"));
-        long s2 = redisson.getKeys().count();
-        assertEquals(s1 + 1, s2);
+        // checked where the value is stored rather than by counting keys: the call returns before the key's lock is
+        // released, which happens asynchronously, so a count taken right after it can still include the lock
+        assertEquals(key1FromCache1, redisson.getMap("cache1").get("1"));
 //        Assertions.assertThat(newKeys).contains(expectedCache1Key("1"));
 //
 //        String key2FromCache1 = cachedService.cache1("2");

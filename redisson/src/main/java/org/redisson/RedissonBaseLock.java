@@ -73,8 +73,61 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
         renewalScheduler.renewLock(getRawName(), threadId, getLockName(threadId));
     }
 
-    protected void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
+    /**
+     * Takes one hold of the thread out of the renewal, or every hold under the name when the
+     * thread is not named (forceUnlock). A subclass that is renewed by another task overrides it
+     * and cancels there only.
+     */
+    protected void cancelExpirationRenewal(Long threadId) {
         renewalScheduler.cancelLockRenewal(getRawName(), threadId);
+    }
+
+    /**
+     * Called with the result of an unlock: {@code true} when it released the lock, {@code false}
+     * when the thread still holds it, {@code null} when it did not hold it or the unlock failed.
+     * The renewal is not touched here: the unlock took its hold out of it before it sent the
+     * script.
+     */
+    protected void resetLeaseTime(Boolean unlockResult) {
+    }
+
+    protected final long getAcquireLeaseTime(long leaseTime, long threadId) {
+        if (leaseTime > 0 && isExpirationRenewalScheduled(threadId)) {
+            return -1;
+        }
+        return leaseTime;
+    }
+
+    /**
+     * Cancels and resets in one step, for {@code forceUnlock}, which passes {@code null}, and
+     * {@code setLeaseTimeIfNotSet}, which passes {@code false}: unlike an unlock they have no
+     * reply to wait for between the two. Final so that a subclass cannot override it and be
+     * skipped by the unlock by accident, which calls the two methods above at different times.
+     */
+    protected final void cancelExpirationRenewal(Long threadId, Boolean unlockResult) {
+        cancelExpirationRenewal(threadId);
+        resetLeaseTime(unlockResult);
+    }
+
+    protected final RFuture<Boolean> renewIfReceived(long threadId, CompletionStage<Boolean> attempt) {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        attempt.whenComplete((acquired, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
+            if (!acquired) {
+                result.complete(false);
+                return;
+            }
+
+            scheduleExpirationRenewal(threadId);
+            if (!result.complete(true)) {
+                cancelExpirationRenewal(threadId);
+            }
+        });
+        return new CompletableFutureWrapper<>(result);
     }
 
     protected final <T> RFuture<T> evalWriteSyncedNoRetryAsync(String key, Codec codec, RedisCommand<T> evalCommandType, String script, List<Object> keys, Object... params) {
@@ -86,7 +139,11 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     }
 
     protected void trySuccessFalse(long currentThreadId, CompletableFuture<Boolean> result) {
-        acquireFailedAsync(-1, null, currentThreadId).whenComplete((res, e) -> {
+        trySuccessFalse(-1, null, currentThreadId, result);
+    }
+
+    protected void trySuccessFalse(long waitTime, TimeUnit unit, long currentThreadId, CompletableFuture<Boolean> result) {
+        acquireFailedAsync(waitTime, unit, currentThreadId).whenComplete((res, e) -> {
             if (e == null) {
                 result.complete(false);
             } else {
@@ -155,13 +212,15 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
     @Override
     public RFuture<Void> unlockAsync(long threadId) {
         String requestId = getServiceManager().generateId();
+
+        cancelExpirationRenewal(threadId);
         return getServiceManager().execute(() -> unlockAsync0(threadId, requestId));
     }
 
     private RFuture<Void> unlockAsync0(long threadId, String requestId) {
         CompletionStage<Boolean> future = unlockInnerAsync(threadId, requestId);
         CompletionStage<Void> f = future.handle((res, e) -> {
-            cancelExpirationRenewal(threadId, res);
+            resetLeaseTime(res);
 
             if (e != null) {
                 if (e instanceof CompletionException) {
@@ -287,4 +346,14 @@ public abstract class RedissonBaseLock extends RedissonExpirable implements RLoc
         throw new UnsupportedOperationException();
     }
 
+    protected boolean isExpirationRenewalScheduled(long threadId) {
+        return renewalScheduler.isLockRenewed(getRawName(), threadId);
+    }
+
+    protected final long getRemainingHoldLeaseTime(long threadId, long leaseTime) {
+        if (isExpirationRenewalScheduled(threadId)) {
+            return getServiceManager().getCfg().getLockWatchdogTimeout();
+        }
+        return leaseTime;
+    }
 }

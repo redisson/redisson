@@ -39,6 +39,7 @@ import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.MasterSlaveEntry;
 import org.redisson.connection.NodeSource;
 import org.redisson.connection.ServiceManager;
+import org.redisson.connection.ServiceManager.BitFieldROState;
 import org.redisson.liveobject.core.RedissonObjectBuilder;
 import org.redisson.misc.CompletableFutureWrapper;
 import org.slf4j.Logger;
@@ -63,6 +64,7 @@ import java.util.stream.Collectors;
 /**
  *
  * @author Nikita Koksharov
+ * @author Taewoong Kim
  *
  */
 public class CommandAsyncService implements CommandAsyncExecutor {
@@ -180,7 +182,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
 
     @Override
     public <V> V get(RFuture<V> future) {
-        if (Thread.currentThread().getName().startsWith("redisson-netty")) {
+        if (connectionManager.getServiceManager().isNettyThread()) {
             throw new IllegalStateException("Sync methods can't be invoked from async/rx/reactive listeners");
         }
 
@@ -197,7 +199,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
 
     @Override
     public <V> V get(CompletableFuture<V> future) {
-        if (Thread.currentThread().getName().startsWith("redisson-netty")) {
+        if (connectionManager.getServiceManager().isNettyThread()) {
             throw new IllegalStateException("Sync methods can't be invoked from async/rx/reactive listeners");
         }
 
@@ -433,7 +435,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
     @Override
     public <T, R> RFuture<R> writeAsync(RedisClient client, Codec codec, RedisCommand<T> command, Object... params) {
         MasterSlaveEntry entry = getConnectionManager().getEntry(client);
-        return writeAsync(entry, codec, command, params);
+        return async(false, new NodeSource(entry, client), codec, command, params, false, false);
     }
 
     @Override
@@ -692,6 +694,10 @@ public class CommandAsyncService implements CommandAsyncExecutor {
             RedisCommand<V> command, Object[] params, boolean ignoreRedirect, boolean noRetry) {
         RedisCommand<V> cmnd = getServiceManager().resp3(command);
 
+        if (readOnlyMode && isBitFieldROApplicable(cmnd, params)) {
+            return readBitFieldAsync(source, codec, cmnd, params, ignoreRedirect, noRetry);
+        }
+
         if (readOnlyMode && cmnd.getName().equals("SORT") && !SORT_RO_SUPPORTED.get()) {
             readOnlyMode = false;
         } else if (readOnlyMode && cmnd.getName().equals("SORT") && SORT_RO_SUPPORTED.get()) {
@@ -715,22 +721,128 @@ public class CommandAsyncService implements CommandAsyncExecutor {
         }
 
         CompletableFuture<R> mainPromise = createPromise();
+        executeCommand(readOnlyMode, source, codec, cmnd, params, ignoreRedirect, noRetry, mainPromise);
+        return new CompletableFutureWrapper<>(mainPromise);
+    }
+
+    // BITFIELD read is sent as BITFIELD_RO only if it may be routed to a replica
+    // and all its subcommands are GET
+    boolean isBitFieldROApplicable(RedisCommand<?> command, Object[] params) {
+        if (command.getName().equals("BITFIELD_RO")) {
+            return true;
+        }
+        if (!command.getName().equals("BITFIELD")) {
+            return false;
+        }
+
+        ReadMode mode = readMode;
+        if (mode == null) {
+            mode = getServiceManager().getConfig().getReadMode();
+        }
+        if (mode == ReadMode.MASTER) {
+            return false;
+        }
+
+        // params are the key followed by subcommands, each GET takes three of them: GET <encoding> <offset>
+        for (int i = 1; i < params.length; i += 3) {
+            if (!"GET".equalsIgnoreCase(String.valueOf(params[i]))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // BITFIELD_RO is missing in Redis versions prior to 6.0 and may be denied to the user by ACL rules
+    static boolean isBitFieldROUnavailable(Throwable error) {
+        if (!(error instanceof RedisException) || error.getMessage() == null) {
+            return false;
+        }
+        String message = error.getMessage();
+        return message.startsWith("ERR unknown command")
+                || (message.startsWith("NOPERM") && message.contains("'bitfield_ro'"));
+    }
+
+    private <V, R> RFuture<R> readBitFieldAsync(NodeSource source, Codec codec, RedisCommand<V> command,
+                                                 Object[] params, boolean ignoreRedirect, boolean noRetry) {
+        // Redis classifies BITFIELD as a write command even when it only contains GET operations.
+        RedisCommand<V> writeCommand = new RedisCommand<>(command, "BITFIELD");
+        if (getServiceManager().getBitFieldROState() == BitFieldROState.UNAVAILABLE) {
+            return async(false, source, codec, writeCommand, params, ignoreRedirect, noRetry);
+        }
+
+        CompletableFuture<R> result = createPromise();
+        CompletableFuture<R> readPromise = new CompletableFuture<>();
+        result.whenComplete((value, error) -> {
+            if (result.isCancelled()) {
+                readPromise.cancel(false);
+            }
+        });
+        readPromise.whenComplete((value, error) -> {
+            if (error == null) {
+                getServiceManager().markBitFieldROAvailable();
+                result.complete(value);
+            } else if (isBitFieldROUnavailable(error)) {
+                getServiceManager().markBitFieldROUnavailable();
+                executeCommand(false, source, codec, writeCommand, params, ignoreRedirect, noRetry, result);
+            } else {
+                result.completeExceptionally(error);
+            }
+        });
+
+        RedisCommand<V> readCommand = new RedisCommand<>(command, "BITFIELD_RO");
+        executeCommand(true, source, codec, readCommand, params, ignoreRedirect, noRetry, readPromise);
+        return new CompletableFutureWrapper<>(result);
+    }
+
+    // sends BITFIELD_RO without subcommands and marks it as available or unavailable for the client
+    CompletionStage<Void> checkBitFieldRO(NodeSource source, Object key) {
+        CompletableFuture<Object> promise = new CompletableFuture<>();
+        executeCommand(true, source, StringCodec.INSTANCE, RedisCommands.BITFIELD_RO_LONG_LIST,
+                new Object[] {key}, false, false, promise);
+        return promise.handle((value, error) -> {
+            if (error == null) {
+                getServiceManager().markBitFieldROAvailable();
+            } else if (isBitFieldROUnavailable(error)) {
+                getServiceManager().markBitFieldROUnavailable();
+            }
+            return null;
+        });
+    }
+
+    private <V, R> void executeCommand(boolean readOnlyMode, NodeSource source, Codec codec, RedisCommand<V> cmnd,
+                                       Object[] params, boolean ignoreRedirect, boolean noRetry, CompletableFuture<R> mainPromise) {
+        CompletableFuture<R> commandPromise = mainPromise;
         if (!readOnlyMode && getServiceManager().hasCachingInstances()) {
-            Arrays.stream(params)
+            String name = Arrays.stream(params)
                     .filter(r -> r instanceof String)
                     .map(m -> (String) m)
                     .findFirst()
-                    .ifPresent(name -> {
-                        mainPromise.thenAccept(r -> {
-                            getServiceManager().evictClientSideCaching(name);
-                        });
-                    });
+                    .orElse(null);
+            if (name != null) {
+                CompletableFuture<R> promise = new CompletableFuture<>();
+                mainPromise.whenComplete((r, e) -> {
+                    if (e != null) {
+                        promise.completeExceptionally(e);
+                    }
+                });
+                promise.whenComplete((r, e) -> {
+                    if (e != null) {
+                        mainPromise.completeExceptionally(e);
+                        return;
+                    }
+                    try {
+                        getServiceManager().evictClientSideCaching(name);
+                    } finally {
+                        mainPromise.complete(r);
+                    }
+                });
+                commandPromise = promise;
+            }
         }
-        RedisExecutor<V, R> executor = new RedisExecutor<>(readOnlyMode, source, codec, cmnd, params, mainPromise,
+        RedisExecutor<V, R> executor = new RedisExecutor<>(readOnlyMode, source, codec, cmnd, params, commandPromise,
                                                             ignoreRedirect, connectionManager, objectBuilder, referenceType, noRetry,
                                                             retryAttempts, retryDelay, responseTimeout, trackChanges, readMode);
         executor.execute();
-        return new CompletableFutureWrapper<>(mainPromise);
     }
 
     private void free(Object[] params) {

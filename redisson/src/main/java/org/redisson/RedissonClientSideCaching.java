@@ -18,20 +18,25 @@ package org.redisson;
 import org.redisson.api.*;
 import org.redisson.api.options.ClientSideCachingOptions;
 import org.redisson.api.options.ClientSideCachingParams;
+import org.redisson.api.options.PlainOptions;
+import org.redisson.api.options.PlainParams;
 import org.redisson.cache.*;
 import org.redisson.client.codec.Codec;
 import org.redisson.command.CommandAsyncExecutor;
+import org.redisson.config.ReadMode;
 import org.redisson.pubsub.PublishSubscribeService;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  *
@@ -65,7 +70,9 @@ public final class RedissonClientSideCaching implements RClientSideCaching {
         }
 
         commandExecutor.getServiceManager().addClientSideCaching(this);
-        CommandAsyncExecutor tracked = commandExecutor.copy(true);
+
+        PlainParams masterReads = (PlainParams) PlainOptions.name(null).readMode(ReadMode.MASTER);
+        CommandAsyncExecutor tracked = commandExecutor.copy(masterReads).copy(true);
         this.commandExecutor = create(tracked, CommandAsyncExecutor.class);
 
         PublishSubscribeService subscribeService = this.commandExecutor.getConnectionManager().getSubscribeService();
@@ -74,14 +81,12 @@ public final class RedissonClientSideCaching implements RClientSideCaching {
     }
 
     public void clearCache(String name) {
-        Set<CacheKeyParams> keys = name2cacheKey.remove(name);
-        if (keys == null) {
-            return;
-        }
-
-        for (CacheKeyParams key : keys) {
-            cache.remove(key);
-        }
+        name2cacheKey.computeIfPresent(name, (n, keys) -> {
+            for (CacheKeyParams key : keys) {
+                cache.remove(key);
+            }
+            return null;
+        });
     }
 
     public <T> T create(Object instance, Class<T> clazz) {
@@ -99,17 +104,45 @@ public final class RedissonClientSideCaching implements RClientSideCaching {
             }
 
             CacheKeyParams key = new CacheKeyParams(args);
-            Set<CacheKeyParams> values = name2cacheKey.computeIfAbsent(name, v -> Collections.newSetFromMap(new ConcurrentHashMap<>()));
-            values.add(key);
-            return cache.computeIfAbsent(key, k -> {
-                try {
-                    return method.invoke(instance, args);
-                } catch (IllegalAccessException | InvocationTargetException e) {
-                    throw new IllegalStateException(e);
+
+            Object cached = cache.computeIfAbsent(key, k -> null);
+            if (cached != null && !isFailed(cached)) {
+                return cached;
+            }
+
+            AtomicReference<Object> result = new AtomicReference<>();
+            name2cacheKey.compute(name, (n, keys) -> {
+                Set<CacheKeyParams> values = keys;
+                if (values == null) {
+                    values = new HashSet<>();
                 }
+                values.add(key);
+                // a failed read found cached is dropped, so that the read below takes its place, see isFailed()
+                cache.computeIfPresent(key, (k, v) -> {
+                    if (isFailed(v)) {
+                        return null;
+                    }
+                    return v;
+                });
+                result.set(cache.computeIfAbsent(key, k -> {
+                    try {
+                        return method.invoke(instance, args);
+                    } catch (IllegalAccessException | InvocationTargetException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }));
+                return values;
             });
+            return result.get();
         };
         return (T) Proxy.newProxyInstance(clazz.getClassLoader(), new Class[] { clazz }, handler);
+    }
+
+    private static boolean isFailed(Object value) {
+        if (value instanceof CompletionStage) {
+            return ((CompletionStage<?>) value).toCompletableFuture().isCompletedExceptionally();
+        }
+        return false;
     }
 
     @Override

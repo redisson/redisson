@@ -35,7 +35,6 @@ import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ReplayingDecoder;
-import io.netty.util.CharsetUtil;
 import org.redisson.client.*;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.*;
@@ -67,6 +66,9 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     
     final String scheme;
 
+    // Each connection has its own decoder, while State is reset after every batch.
+    private boolean replyOffWarningLogged;
+
     public CommandDecoder(String scheme) {
         this.scheme = scheme;
     }
@@ -78,12 +80,15 @@ public class CommandDecoder extends ReplayingDecoder<State> {
 
     @Override
     protected final void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        if (isPushMessage(in)) {
+            skipDecode(in);
+            return;
+        }
+
         QueueCommandHolder holder = getCommand(ctx);
-        QueueCommand data;
+        QueueCommand data = null;
         if (holder != null) {
             data = holder.getCommand();
-        } else {
-            data = null;
         }
 
         if (state() == null) {
@@ -92,6 +97,10 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         
         if (data == null) {
             while (in.writerIndex() > in.readerIndex()) {
+                // leave it to the next call, which skips it
+                if (isPushMessage(in)) {
+                    return;
+                }
                 int endIndex = skipCommand(in);
 
                 try {
@@ -110,10 +119,10 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
 
             int endIndex;
-            if (!(data instanceof CommandsData)) {
-                endIndex = skipCommand(in);
-            } else {
+            if (data instanceof CommandsData) {
                 endIndex = skipBatchCommand(in, (CommandsData) data);
+            } else {
+                endIndex = skipCommand(in);
             }
             if (data.isExecuted()) {
                 in.readerIndex(endIndex);
@@ -126,13 +135,13 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     }
 
     private int skipBatchCommand(ByteBuf in, CommandsData data) throws IOException {
-        int commandsAmount = 1;
-        if (!data.isSkipResult()) {
-            commandsAmount = data.getCommands().size();
-        }
+        boolean repliesOff = isResultSkipped(in, data);
 
         in.markReaderIndex();
-        for (int i = 0; i < commandsAmount; i++) {
+        // The same walk as in decodeCommandBatch(), so that both read the same replies.
+        for (int i = 0; i < data.getCommands().size(); i = nextReplyIndex(data, repliesOff, i)) {
+            // push messages between the replies aren't replies of the batch
+            skipPushMessages(in);
             skipDecode(in);
         }
         int endIndex = in.readerIndex();
@@ -140,20 +149,98 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         return endIndex;
     }
 
+    /**
+     * Returns the index of the command that receives the reply after the reply of command i,
+     * or the number of commands if no reply follows.
+     */
+    private int nextReplyIndex(CommandsData batch, boolean repliesOff, int i) {
+        int size = batch.getCommands().size();
+        if (!repliesOff) {
+            return i + 1;
+        }
+        int offIndex = indexOfReplyOff(batch.getCommands());
+        if (i < offIndex) {
+            // ASKING is sent before CLIENT REPLY OFF and has its own reply.
+            return i + 1;
+        }
+        // With replies off Redis answers CLIENT REPLY ON only, and CLIENT REPLY OFF takes that reply.
+        if (batch.isQueued() && i == offIndex) {
+            // CLIENT REPLY OFF is queued before EXEC and has its own QUEUED reply.
+            return i + 1;
+        }
+        if (batch.isSyncSlaves() && i != size - 1) {
+            // WAIT or WAITAOF is the last command and is sent after CLIENT REPLY ON.
+            return size - 1;
+        }
+        return size;
+    }
+
+    private boolean isResultSkipped(ByteBuf in, CommandsData data) throws IOException {
+        if (!data.isSkipResult()) {
+            return false;
+        }
+        // Only CLIENT REPLY OFF in this request turns the replies off. A batch that is sent again
+        // leaves out the commands that are done, CLIENT REPLY OFF among them: Redis then answers
+        // every command, whatever the first reply is.
+        int offIndex = indexOfReplyOff(data.getCommands());
+        if (offIndex == -1) {
+            return false;
+        }
+
+        int startIndex = in.readerIndex();
+        try {
+            for (int i = 0; i < offIndex; i++) {
+                skipDecode(in); // the reply of ASKING, which is sent before CLIENT REPLY OFF
+            }
+            // a push message after the reply of ASKING; decode() has taken those before the first reply
+            skipPushMessages(in);
+            // A rejected CLIENT REPLY OFF leaves replies enabled for every command.
+            if (in.getByte(in.readerIndex()) == '-') {
+                return false;
+            }
+            if (!data.isQueued()) {
+                return true;
+            }
+
+            skipDecode(in); // CLIENT REPLY OFF's QUEUED reply
+            skipPushMessages(in);
+            if (in.readByte() != '*') {
+                return false; // EXEC failed without executing CLIENT REPLY OFF.
+            }
+            // A null EXEC reply means the transaction was aborted without executing OFF.
+            return readLong(in) > 0;
+        } finally {
+            in.readerIndex(startIndex);
+        }
+    }
+
+    /**
+     * Returns whether the next message is a RESP3 push message that this decoder handles apart from replies.
+     *
+     * @param in buffer
+     * @return <code>true</code> if the next message is a push message
+     */
+    protected boolean isPushMessage(ByteBuf in) {
+        return in.writerIndex() > in.readerIndex()
+                && in.getByte(in.readerIndex()) == '>';
+    }
+
+    private void skipPushMessages(ByteBuf in) throws IOException {
+        while (isPushMessage(in)) {
+            skipDecode(in);
+        }
+    }
+
     private void decode(ChannelHandlerContext ctx, ByteBuf in, QueueCommand data, int endIndex, State state) throws Exception {
         if (log.isTraceEnabled()) {
-            log.trace("reply: {}, channel: {}, command: {}", in.toString(0, in.writerIndex(), CharsetUtil.UTF_8), ctx.channel(), data);
+            log.trace("reply: {}, channel: {}, command: {}", in.toString(0, in.writerIndex(), StandardCharsets.UTF_8), ctx.channel(), data);
         }
 
         decodeCommand(ctx.channel(), in, data, endIndex, state);
     }
 
     protected void sendNext(Channel channel, QueueCommand data) {
-        if (data != null) {
-            if (data.isExecuted()) {
-                sendNext(channel);
-            }
-        } else {
+        if (data == null || data.isExecuted()) {
             sendNext(channel);
         }
     }
@@ -170,44 +257,28 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         int code = in.readByte();
         if (code == '_') {
             in.skipBytes(2);
-        } else if (code == ',') {
+        } else if (code == '+' || code == '-' || code == ':' || code == ',' || code == '#') {
             skipString(in);
-        } else if (code == '+') {
-            skipString(in);
-        } else if (code == '-') {
-            skipString(in);
-        } else if (code == ':') {
-            skipString(in);
-        } else if (code == '$') {
+        } else if (code == '$' || code == '=') {
             skipBytes(in);
-        } else if (code == '=') {
-            skipBytes(in);
-        } else if (code == '#') {
-            skipString(in);
-        } else if (code == '%') {
+        } else if (code == '*' || code == '>' || code == '~' || code == '%') {
             long size = readLong(in);
-            for (long i = 0; i < size * 2; i++) {
-                skipDecode(in);
+            if (code == '%') {
+                // a map has a key and a value for each entry
+                size *= 2;
             }
-        } else if (code == '*' || code == '>' || code == '~') {
-            long size = readLong(in);
             for (long i = 0; i < size; i++) {
                 skipDecode(in);
             }
         }
     }
 
-    private void skipBytes(ByteBuf is) throws IOException {
-        long l = readLong(is);
-        if (l > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException(
-                    "Java only supports arrays up to " + Integer.MAX_VALUE + " in size");
-        }
-        int size = (int) l;
+    private void skipBytes(ByteBuf in) {
+        int size = readSize(in);
         if (size == -1) {
             return;
         }
-        is.skipBytes(size + 2);
+        in.skipBytes(size + 2);
     }
     
     private void skipString(ByteBuf in) {
@@ -231,7 +302,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         } else if (data instanceof CommandsData) {
             CommandsData commands = (CommandsData) data;
             try {
-                decodeCommandBatch(channel, in, commands, state);
+                decodeCommandBatch(channel, in, commands);
             } catch (Exception e) {
                 in.readerIndex(endIndex);
                 sendNext(channel);
@@ -240,7 +311,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
         } else {
             try {
-                while (in.writerIndex() > in.readerIndex()) {
+                while (in.writerIndex() > in.readerIndex() && !isPushMessage(in)) {
                     decode(in, null, null, channel, false, null, 0, state);
                 }
                 sendNext(channel);
@@ -258,61 +329,76 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         state(null);
     }
 
-    private void decodeCommandBatch(Channel channel, ByteBuf in, CommandsData commandBatch, State state) throws Exception {
-        int i = state.getBatchIndex();
+    private void decodeCommandBatch(Channel channel, ByteBuf in, CommandsData commandBatch) throws Exception {
+        List<CommandData<?, ?>> commands = commandBatch.getCommands();
+        boolean repliesOff = isResultSkipped(in, commandBatch);
+        // Reply suppression was asked for, but Redis answers every command:
+        // CLIENT REPLY OFF was refused, or its transaction was not executed.
+        boolean repliesKept = commandBatch.isSkipResult() && !repliesOff;
 
         Throwable error = null;
-        while (in.writerIndex() > in.readerIndex()) {
+        Throwable replyOffError = null;
+        // skipBatchCommand() waited for every reply of the batch, so one pass reads them all.
+        for (int i = 0; i < commands.size(); i = nextReplyIndex(commandBatch, repliesOff, i)) {
             CommandData<Object, Object> commandData = null;
 
-            if (commandBatch.getCommands().size() == i) {
-                break;
-            }
+            // a push message between two replies of the batch answers no command
+            skipPushMessages(in);
 
-            checkpoint();
-            state.setBatchIndex(i);
-            
             int endIndex = skipCommand(in);
             try {
                 
-                RedisCommand<?> cmd = commandBatch.getCommands().get(i).getCommand();
+                RedisCommand<?> cmd = commands.get(i).getCommand();
+                if (repliesKept && RedisCommands.CLIENT_REPLY.equals(cmd)) {
+                    // Suppression is an optimization. Its rejection must not fail writes that Redis executed.
+                    if (i == indexOfReplyOff(commands) && in.getByte(in.readerIndex()) == '-') {
+                        in.readByte();
+                        String reason = readString(in, StandardCharsets.US_ASCII);
+                        replyOffError = new RedisException(reason);
+                        if (!replyOffWarningLogged) {
+                            replyOffWarningLogged = true;
+                            // readString() stops at the first CR, so only a bare LF can break the log line.
+                            log.warn("CLIENT REPLY OFF was refused; batch reply suppression is disabled. channel: {}, reason: {}",
+                                    channel, reason.replace('\n', '_'));
+                        }
+                    }
+                    in.readerIndex(endIndex);
+                    commands.get(i).getPromise().complete(null);
+                    continue;
+                }
+                boolean exec = RedisCommands.EXEC.getName().equals(cmd.getName());
                 boolean skipConvertor = commandBatch.isQueued();
                 List<CommandData<?, ?>> commandsData = null;
                 if (!commandBatch.isAtomic()
-                        || RedisCommands.EXEC.getName().equals(cmd.getName())
+                        || exec
                         || RedisCommands.WAIT.getName().equals(cmd.getName())
                         || RedisCommands.WAITAOF.getName().equals(cmd.getName())) {
-                    commandData = (CommandData<Object, Object>) commandBatch.getCommands().get(i);
-                    if (RedisCommands.EXEC.getName().equals(cmd.getName())) {
+                    commandData = (CommandData<Object, Object>) commands.get(i);
+                    if (exec) {
                         skipConvertor = false;
-                        if (commandBatch.getAttachedCommands() != null) {
-                            commandsData = commandBatch.getAttachedCommands();
-                        } else {
-                            commandsData = commandBatch.getCommands();
+                        // The EXEC reply has one element for each command after MULTI. A transaction queued
+                        // in Redis got its MULTI in an earlier request and keeps its commands in the attached list.
+                        commandsData = commandBatch.getAttachedCommands();
+                        if (commandsData == null) {
+                            commandsData = commands;
                         }
+                        commandsData = commandsData.subList(indexOfMulti(commandsData) + 1, commandsData.size());
                     }
                 }
 
-                decode(in, commandData, null, channel, skipConvertor, commandsData, 0, state);
-                
-                if (commandData != null
-                        && RedisCommands.EXEC.getName().equals(commandData.getCommand().getName())
-                            && (commandData.getPromise().isDone() && !commandData.getPromise().isCompletedExceptionally())) {
-                    List<Object> objects = (List<Object>) commandData.getPromise().getNow(null);
-                    Iterator<Object> iter = objects.iterator();
-                    boolean multiFound = false; 
-                    for (CommandData<?, ?> command : commandBatch.getCommands()) {
-                        if (multiFound) {
-                            if (!iter.hasNext()) {
-                                break;
-                            }
-                            Object res = iter.next();
-                            
-                            completeResponse((CommandData<Object, Object>) command, res);
-                        }
-                        
-                        if (RedisCommands.MULTI.getName().equals(command.getCommand().getName())) {
-                            multiFound = true;
+                State replyState = new State();
+                if (exec && commandBatch.isQueued()) {
+                    replyState.setReplyOffError(replyOffError);
+                }
+                decode(in, commandData, null, channel, skipConvertor, commandsData, 0, replyState);
+
+                if (exec && commandData.getPromise().isDone() && !commandData.getPromise().isCompletedExceptionally()) {
+                    // Only a transaction that was sent in this batch has its MULTI here.
+                    int multiIndex = indexOfMulti(commands);
+                    if (multiIndex != -1) {
+                        Iterator<Object> results = ((List<Object>) commandData.getPromise().getNow(null)).iterator();
+                        for (int k = multiIndex + 1; k < commands.size() && results.hasNext(); k++) {
+                            completeResponse((CommandData<Object, Object>) commands.get(k), results.next());
                         }
                     }
                 }
@@ -323,45 +409,31 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                 }
             }
 
-            if (i == 0 && commandBatch.isSkipResult() && commandBatch.isSyncSlaves()) {
-                checkpoint();
-                state.setBatchIndex(commandBatch.getCommands().size() - 1);
-                return;
-            }
-
-            i++;
             if (commandData != null && !commandData.isSuccess()) {
                 if (error == null) {
                     error = commandData.cause();
                 } else if (error != commandData.cause()) {
                     error.addSuppressed(commandData.cause());
                 }
-
             }
         }
 
-        if (commandBatch.isSkipResult() || i == commandBatch.getCommands().size()) {
-            CompletableFuture<Void> promise = commandBatch.getPromise();
-            if (error != null) {
-                promise.completeExceptionally(error);
-            } else {
-                promise.complete(null);
-            }
-            
-            sendNext(channel);
+        CompletableFuture<Void> promise = commandBatch.getPromise();
+        if (error != null) {
+            promise.completeExceptionally(error);
         } else {
-            checkpoint();
-            state.setBatchIndex(i);
+            promise.complete(null);
         }
+
+        sendNext(channel);
     }
 
     protected void decode(ByteBuf in, CommandData<Object, Object> data, List<Object> parts,
                           Channel channel, boolean skipConvertor, List<CommandData<?, ?>> commandsData, long partsSize, State state) throws IOException {
         int code = in.readByte();
         if (code == '_') {
-            readCRLF(in);
-            Object result = null;
-            handleResult(data, parts, result, false);
+            in.skipBytes(2);
+            handleResult(data, parts, null, false);
         } else if (code == '+') {
             String result = readString(in, StandardCharsets.UTF_8);
 
@@ -382,105 +454,28 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             handleResult(data, parts, result, skipConvertor);
         } else if (code == '-') {
             String error = readString(in, StandardCharsets.US_ASCII);
-
-            if (error.startsWith("REDIRECT")) {
-                String[] errorParts = error.split(" ");
-                String addr = errorParts[1];
-                if (data != null) {
-                    data.tryFailure(new RedisRedirectException(new RedisURI(scheme + "://" + addr)));
-                }
-            } else if (error.startsWith("MOVED")) {
-                String[] errorParts = error.split(" ");
-                int slot = Integer.parseInt(errorParts[1]);
-                String addr = errorParts[2];
-                if (data != null) {
-                    data.tryFailure(new RedisMovedException(slot, new RedisURI(scheme + "://" + addr)));
-                }
-            } else if (error.startsWith("ASK")) {
-                String[] errorParts = error.split(" ");
-                int slot = Integer.parseInt(errorParts[1]);
-                String addr = errorParts[2];
-                if (data != null) {
-                    data.tryFailure(new RedisAskException(slot, new RedisURI(scheme + "://" + addr)));
-                }
-            } else if (error.startsWith("TRYAGAIN")) {
-                data.tryFailure(new RedisTryAgainException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("LOADING")) {
-                data.tryFailure(new RedisLoadingException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("OOM")) {
-                data.tryFailure(new RedisOutOfMemoryException(error.split("OOM ")[1]
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.contains("-OOM ")) {
-                data.tryFailure(new RedisOutOfMemoryException(error.split("-OOM ")[1]
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("NOAUTH")) {
-                data.tryFailure(new RedisAuthRequiredException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("WRONGPASS")) {
-                data.tryFailure(new RedisWrongPasswordException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("CLUSTERDOWN")) {
-                data.tryFailure(new RedisClusterDownException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("MASTERDOWN")) {
-                data.tryFailure(new RedisMasterDownException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("BUSY ")) {
-                data.tryFailure(new RedisBusyException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("WAIT") || error.startsWith("ERR WAIT")) {
-                data.tryFailure(new RedisWaitException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("READONLY")) {
-                data.tryFailure(new RedisReadonlyException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else if (error.startsWith("NOSCRIPT")) {
-                data.tryFailure(new RedisNoScriptException(error
-                        + ". channel: " + channel + " data: " + data));
-            }  else if (error.startsWith("NOREPLICAS")) {
-                data.tryFailure(new RedisNoReplicasException(error
-                        + ". channel: " + channel + " data: " + data));
-            } else {
-                if (data != null) {
-                    data.tryFailure(new RedisException(error + ". channel: " + channel + " command: " + LogHelper.toString(data)));
-                } else {
-                    onError(channel, error);
-                }
-            }
+            decodeError(error, data, channel, state);
         } else if (code == ':') {
             Long result = readLong(in);
             handleResult(data, parts, result, false);
-        } else if (code == '=') {
+        } else if (code == '$' || code == '=') {
             ByteBuf buf = readBytes(in);
             Object result = null;
             if (buf != null) {
-                buf.skipBytes(4);
+                if (code == '=') {
+                    // a verbatim string starts with its format and a colon, "txt:" for example
+                    buf.skipBytes(4);
+                }
                 Decoder<Object> decoder = selectDecoder(data, parts, partsSize, state);
                 result = decoder.decode(buf, state);
             }
             handleResult(data, parts, result, false);
-        } else if (code == '$') {
-            ByteBuf buf = readBytes(in);
-            Object result = null;
-            if (buf != null) {
-                Decoder<Object> decoder = selectDecoder(data, parts, partsSize, state);
-                result = decoder.decode(buf, state);
+        } else if (code == '*' || code == '>' || code == '~' || code == '%') {
+            long size = readLong(in);
+            if (code == '%') {
+                // a map has a key and a value for each entry
+                size *= 2;
             }
-            handleResult(data, parts, result, false);
-        } else if (code == '*' || code == '>' || code == '~') {
-            Long size = readLong(in);
-            List<Object> respParts = new ArrayList<Object>(Math.max(size.intValue(), 0));
-            
-            state.incLevel();
-            
-            decodeList(in, data, parts, channel, size, respParts, skipConvertor, commandsData, state);
-            
-            state.decLevel();
-
-        } else if (code == '%') {
-            long size = readLong(in) * 2;
             List<Object> respParts = new ArrayList<Object>(Math.max((int) size, 0));
 
             state.incLevel();
@@ -489,15 +484,85 @@ public class CommandDecoder extends ReplayingDecoder<State> {
 
             state.decLevel();
         } else if (code == '#') {
-            String r = readString(in, StandardCharsets.US_ASCII);
-            if ("t".equals(r)) {
-                handleResult(data, parts, 1L, false);
-            } else {
-                handleResult(data, parts, 0L, false);
+            long result = 0;
+            if ("t".equals(readString(in, StandardCharsets.US_ASCII))) {
+                result = 1;
             }
+            handleResult(data, parts, result, false);
         } else {
-            String dataStr = in.toString(0, in.writerIndex(), CharsetUtil.UTF_8);
+            String dataStr = in.toString(0, in.writerIndex(), StandardCharsets.UTF_8);
             throw new IllegalStateException("Can't decode replay: " + dataStr);
+        }
+    }
+
+    private void decodeError(String error, CommandData<Object, Object> data, Channel channel, State state) {
+        if (error.startsWith("REDIRECT")) {
+            String[] errorParts = error.split(" ");
+            String addr = errorParts[1];
+            if (data != null) {
+                data.tryFailure(new RedisRedirectException(new RedisURI(scheme + "://" + addr)));
+            }
+        } else if (error.startsWith("MOVED")) {
+            String[] errorParts = error.split(" ");
+            int slot = Integer.parseInt(errorParts[1]);
+            String addr = errorParts[2];
+            if (data != null) {
+                data.tryFailure(new RedisMovedException(slot, new RedisURI(scheme + "://" + addr)));
+            }
+        } else if (error.startsWith("ASK")) {
+            String[] errorParts = error.split(" ");
+            int slot = Integer.parseInt(errorParts[1]);
+            String addr = errorParts[2];
+            if (data != null) {
+                data.tryFailure(new RedisAskException(slot, new RedisURI(scheme + "://" + addr)));
+            }
+        } else if (data == null) {
+            onError(channel, error);
+        } else if (error.startsWith("TRYAGAIN")) {
+            data.tryFailure(new RedisTryAgainException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("LOADING")) {
+            data.tryFailure(new RedisLoadingException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("OOM")) {
+            data.tryFailure(new RedisOutOfMemoryException(error.split("OOM ")[1]
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.contains("-OOM ")) {
+            data.tryFailure(new RedisOutOfMemoryException(error.split("-OOM ")[1]
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("NOAUTH")) {
+            data.tryFailure(new RedisAuthRequiredException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("WRONGPASS")) {
+            data.tryFailure(new RedisWrongPasswordException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("CLUSTERDOWN")) {
+            data.tryFailure(new RedisClusterDownException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("MASTERDOWN")) {
+            data.tryFailure(new RedisMasterDownException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("BUSY ")) {
+            data.tryFailure(new RedisBusyException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("WAIT") || error.startsWith("ERR WAIT")) {
+            data.tryFailure(new RedisWaitException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("READONLY")) {
+            data.tryFailure(new RedisReadonlyException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else if (error.startsWith("NOSCRIPT")) {
+            data.tryFailure(new RedisNoScriptException(error
+                    + ". channel: " + channel + " data: " + data));
+        }  else if (error.startsWith("NOREPLICAS")) {
+            data.tryFailure(new RedisNoReplicasException(error
+                    + ". channel: " + channel + " data: " + data));
+        } else {
+            RedisException exception = new RedisException(error + ". channel: " + channel + " command: " + LogHelper.toString(data));
+            if (error.startsWith("EXECABORT") && state.getReplyOffError() != null) {
+                exception.initCause(state.getReplyOffError());
+            }
+            data.tryFailure(exception);
         }
     }
 
@@ -512,18 +577,33 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         return result;
     }
 
+    private int indexOfMulti(List<CommandData<?, ?>> commands) {
+        for (int i = 0; i < commands.size(); i++) {
+            if (RedisCommands.MULTI.getName().equals(commands.get(i).getCommand().getName())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int indexOfReplyOff(List<CommandData<?, ?>> commands) {
+        for (int i = 0; i < commands.size(); i++) {
+            CommandData<?, ?> command = commands.get(i);
+            if (RedisCommands.CLIENT_REPLY.equals(command.getCommand()) && "OFF".equals(command.getParams()[0])) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     @SuppressWarnings("unchecked")
     private void decodeList(ByteBuf in, CommandData<Object, Object> data, List<Object> parts,
             Channel channel, long size, List<Object> respParts, boolean skipConvertor, List<CommandData<?, ?>> commandsData, State state)
                     throws IOException {
         if (parts == null && commandsData != null) {
             for (long i = respParts.size(); i < size; i++) {
-                int suffix = 0;
-                if (RedisCommands.MULTI.getName().equals(commandsData.get(0).getCommand().getName())) {
-                    suffix = 1;
-                }
-                CommandData<Object, Object> commandData = (CommandData<Object, Object>) commandsData.get((int) (i+suffix));
-                decode(in, commandData, respParts, channel, skipConvertor, commandsData, size, state);
+                CommandData<Object, Object> commandData = (CommandData<Object, Object>) commandsData.get((int) i);
+                decode(in, commandData, respParts, channel, skipConvertor, commandsData, size, new State());
                 if (commandData.getPromise().isDone() && commandData.getPromise().isCompletedExceptionally()) {
                     data.tryFailure(commandData.cause());
                 }
@@ -581,42 +661,46 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         }
 
         MultiDecoder<Object> multiDecoder = data.getCommand().getReplayMultiDecoder();
-        Integer paramIndex = Optional.ofNullable(parts).map(List::size).orElse(0);
+        int paramIndex = 0;
+        if (parts != null) {
+            paramIndex = parts.size();
+        }
         return multiDecoder.getDecoder(data.getCodec(), paramIndex, state, size, parts);
     }
 
-    private ByteBuf readBytes(ByteBuf is) throws IOException {
-        long l = readLong(is);
-        if (l > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException(
-                    "Java only supports arrays up to " + Integer.MAX_VALUE + " in size");
-        }
-        int size = (int) l;
+    private ByteBuf readBytes(ByteBuf in) throws IOException {
+        int size = readSize(in);
         if (size == -1) {
             return null;
         }
-        ByteBuf buffer = is.readSlice(size);
-        int cr = is.readByte();
-        int lf = is.readByte();
+        ByteBuf buffer = in.readSlice(size);
+        int cr = in.readByte();
+        int lf = in.readByte();
         if (cr != CR || lf != LF) {
             throw new IOException("Improper line ending: " + cr + ", " + lf);
         }
         return buffer;
     }
 
-    private void readCRLF(ByteBuf is) {
-        is.skipBytes(2);
+    // The length of a bulk reply, or -1 for a null reply.
+    private int readSize(ByteBuf in) {
+        long size = readLong(in);
+        if (size > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Java only supports arrays up to " + Integer.MAX_VALUE + " in size");
+        }
+        return (int) size;
     }
 
     // Don't use readString()
-    private long readLong(ByteBuf is) {
-        int read = is.readByte();
+    private long readLong(ByteBuf in) {
+        int read = in.readByte();
         boolean negative = false;
         if (read == '-') {
             negative = true;
-            read = is.readByte();
+            read = in.readByte();
         } else if (read == '+') {
-            read = is.readByte();
+            read = in.readByte();
         }
 
         long limit = -Long.MAX_VALUE;
@@ -641,13 +725,13 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
             value -= digit;
             digits++;
-            read = is.readByte();
+            read = in.readByte();
         }
         if (digits == 0) {
             throw new NumberFormatException("Empty integer");
         }
 
-        is.skipBytes(1);
+        in.skipBytes(1);
         if (negative) {
             return value;
         }

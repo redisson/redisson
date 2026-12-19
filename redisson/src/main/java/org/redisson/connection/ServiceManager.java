@@ -15,8 +15,11 @@
  */
 package org.redisson.connection;
 
+import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
+import io.netty.channel.Channel;
+import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.epoll.EpollDatagramChannel;
@@ -52,6 +55,7 @@ import org.redisson.RedissonClientSideCaching;
 import org.redisson.RedissonShutdownException;
 import org.redisson.api.*;
 import org.redisson.cache.LRUCacheMap;
+import org.redisson.client.NettyHook;
 import org.redisson.client.RedisNodeNotFoundException;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.protocol.RedisCommand;
@@ -68,6 +72,7 @@ import org.redisson.renewal.LockRenewalScheduler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -79,6 +84,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -87,6 +93,7 @@ import java.util.stream.StreamSupport;
 /**
  *
  * @author Nikita Koksharov
+ * @author Taewoong Kim
  *
  */
 public final class ServiceManager {
@@ -148,6 +155,28 @@ public final class ServiceManager {
 
     private volatile boolean hashImportDisabled;
 
+    public enum BitFieldROState {
+
+        UNKNOWN,
+
+        AVAILABLE,
+
+        /**
+         * BITFIELD_RO is missing on the server or denied to the user
+         */
+        UNAVAILABLE
+
+    }
+
+    private final AtomicReference<BitFieldROState> bitFieldROState = new AtomicReference<>(BitFieldROState.UNKNOWN);
+
+    // BITFIELD_RO check sent over a connection of its own. Queued batches share it while it's running
+    private final AtomicReference<CompletableFuture<Void>> bitFieldROCheck = new AtomicReference<>();
+
+    private final Map<Thread, EventLoop> nettyThreads = new ConcurrentHashMap<>();
+
+    private final NettyHook nettyHook;
+
     private static final Map<InetSocketAddress, Set<String>> SCRIPT_SHA_CACHE = new ConcurrentHashMap<>();
 
     private static final Map<String, String> SHA_CACHE = new LRUCacheMap<>(500, 0, 0);
@@ -176,6 +205,7 @@ public final class ServiceManager {
         if (cfg.getTransportMode() == TransportMode.EPOLL) {
             if (cfg.getEventLoopGroup() == null) {
                 if (cfg.getNettyExecutor() != null) {
+                    checkPlatformThreads(cfg.getNettyExecutor());
                     this.group = new EpollEventLoopGroup(cfg.getNettyThreads(), cfg.getNettyExecutor());
                 } else {
                     this.group = new EpollEventLoopGroup(cfg.getNettyThreads(), new DefaultThreadFactory("redisson-netty"));
@@ -198,6 +228,7 @@ public final class ServiceManager {
         } else if (cfg.getTransportMode() == TransportMode.KQUEUE) {
             if (cfg.getEventLoopGroup() == null) {
                 if (cfg.getNettyExecutor() != null) {
+                    checkPlatformThreads(cfg.getNettyExecutor());
                     this.group = new KQueueEventLoopGroup(cfg.getNettyThreads(), cfg.getNettyExecutor());
                 } else {
                     this.group = new KQueueEventLoopGroup(cfg.getNettyThreads(), new DefaultThreadFactory("redisson-netty"));
@@ -254,6 +285,28 @@ public final class ServiceManager {
         this.cfg = cfg;
         this.config = config;
 
+        if (cfg.getNettyExecutor() == null && cfg.getEventLoopGroup() == null) {
+            this.nettyHook = cfg.getNettyHook();
+        } else {
+            this.nettyHook = new NettyHook() {
+                @Override
+                public void afterBoostrapInitialization(Bootstrap bootstrap) {
+                    cfg.getNettyHook().afterBoostrapInitialization(bootstrap);
+                }
+
+                @Override
+                public void afterChannelInitialization(Channel channel) {
+                    if (nettyThreads.put(Thread.currentThread(), channel.eventLoop()) == null) {
+                        // An event loop can stop its thread and use a new thread later.
+                        // Each new thread removes the threads that no longer run their event loop.
+                        // Thus the map cannot grow without limit.
+                        nettyThreads.entrySet().removeIf(entry -> !entry.getValue().inEventLoop(entry.getKey()));
+                    }
+                    cfg.getNettyHook().afterChannelInitialization(channel);
+                }
+            };
+        }
+
         if (cfg.getConnectionListener() != null) {
             this.connectionEventsHub.addListener(cfg.getConnectionListener());
         }
@@ -271,6 +324,38 @@ public final class ServiceManager {
         });
 
         initTimer();
+    }
+
+    /*
+     * An idle event loop of the EPOLL or KQUEUE transport waits in a native method.
+     * A virtual thread cannot release its carrier thread during a native method.
+     * Thus the idle event loops keep all carrier threads and the client stops.
+     */
+    private static void checkPlatformThreads(Executor nettyExecutor) {
+        Method isVirtual;
+        try {
+            isVirtual = Thread.class.getMethod("isVirtual");
+        } catch (NoSuchMethodException e) {
+            // This Java version has no virtual threads.
+            return;
+        }
+
+        CompletableFuture<Thread> thread = new CompletableFuture<>();
+        boolean virtual;
+        try {
+            nettyExecutor.execute(() -> thread.complete(Thread.currentThread()));
+            virtual = (Boolean) isVirtual.invoke(thread.get(1, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        } catch (ExecutionException | TimeoutException | RejectedExecutionException | ReflectiveOperationException e) {
+            return;
+        }
+
+        if (virtual) {
+            throw new IllegalStateException("nettyExecutor with virtual threads is not supported if transportMode = EPOLL or KQUEUE. "
+                    + "Each idle Netty thread pins a carrier thread and the client stops. Use platform threads for nettyExecutor.");
+        }
     }
 
     // for Quarkus substitution
@@ -299,6 +384,11 @@ public final class ServiceManager {
             minTimeout = 50;
         } else {
             minTimeout = 100;
+        }
+
+        long watchdogTick = cfg.getLockWatchdogTimeout() / 10;
+        if (watchdogTick < minTimeout) {
+            minTimeout = (int) Math.max(1, watchdogTick);
         }
 
         timer = new HashedWheelTimer(new DefaultThreadFactory("redisson-timer"),
@@ -345,6 +435,20 @@ public final class ServiceManager {
 
     public EventLoopGroup getGroup() {
         return group;
+    }
+
+    public NettyHook getNettyHook() {
+        return nettyHook;
+    }
+
+    public boolean isNettyThread() {
+        Thread thread = Thread.currentThread();
+        if (thread.getName().startsWith("redisson-netty")) {
+            return true;
+        }
+
+        EventLoop eventLoop = nettyThreads.get(thread);
+        return eventLoop != null && eventLoop.inEventLoop(thread);
     }
 
     public CompletableFuture<List<RedisURI>> resolveAll(RedisURI uri) {
@@ -487,6 +591,23 @@ public final class ServiceManager {
         hashImportDisabled = true;
     }
 
+    public BitFieldROState getBitFieldROState() {
+        return bitFieldROState.get();
+    }
+
+    public void markBitFieldROAvailable() {
+        // a successful read doesn't make BITFIELD_RO available again after a node has rejected it
+        bitFieldROState.compareAndSet(BitFieldROState.UNKNOWN, BitFieldROState.AVAILABLE);
+    }
+
+    public void markBitFieldROUnavailable() {
+        bitFieldROState.set(BitFieldROState.UNAVAILABLE);
+    }
+
+    public AtomicReference<CompletableFuture<Void>> getBitFieldROCheck() {
+        return bitFieldROCheck;
+    }
+
     public NameMapper getNameMapper() {
         if (!(cfg.getNameMapper() instanceof DefaultNameMapper)) {
             return cfg.getNameMapper();
@@ -608,6 +729,10 @@ public final class ServiceManager {
         for (String script : scripts) {
             values.add(calcSHA(script));
         }
+    }
+
+    public void clearScriptCache(InetSocketAddress addr) {
+        SCRIPT_SHA_CACHE.remove(addr);
     }
 
     public String calcSHA(String script) {

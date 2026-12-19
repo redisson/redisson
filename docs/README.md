@@ -14,6 +14,7 @@ High-performance async and lock-free Java client for Redis and Valkey based on [
 * Android compatible
 * [Redis](https://redis.io) compatible - from 3.0 up to the latest version
 * [Valkey](https://valkey.io) compatible - from 7.2.5 up to the latest version
+* [Dragonfly](https://www.dragonflydb.io) compatible - tested with Redisson 4.8.0 and Dragonfly 2.1.0 in single mode. Start Dragonfly with `--default_lua_flags=allow-undeclared-keys`, which `RReadWriteLock` needs. `RClientSideCaching` didn't work in that test.
 * Supported deployment types
     * [Proxy](configuration.md/#proxy-mode)
     * [Multi-Cluster](configuration.md/#multi-cluster-mode)
@@ -75,7 +76,7 @@ High-performance async and lock-free Java client for Redis and Valkey based on [
 * [Distributed services](data-and-services/services.md)  
     Remote service, Live Object service, Executor service, Scheduler service, MapReduce service
 * [Microservices integration](microservices-integration.md)  
-    Helidon, Micronaut, Quarkus
+    Helidon, Micronaut, Quarkus, Eclipse JNoSQL
 * [Integration with Spring framework](integration-with-spring.md)  
     Spring Boot Starter, Spring Cache, Spring Session, Spring Transaction Manager, Spring Cloud Stream, Spring Data Redis
 * [Web Session Management](web-session-management.md)  

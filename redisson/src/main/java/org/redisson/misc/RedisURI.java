@@ -74,7 +74,7 @@ public final class RedisURI {
 
     public RedisURI(String uri) {
         if (!isValid(uri)) {
-            throw new IllegalArgumentException("Redis url should start with redis:// or rediss:// (for SSL connection)");
+            throw new IllegalArgumentException("Redis url should start with redis:// or rediss:// (for SSL connection) or valkey:// or valkeys:// (for SSL connection)");
         }
 
         scheme = uri.split("://")[0];

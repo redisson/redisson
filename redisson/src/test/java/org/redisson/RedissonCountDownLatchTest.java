@@ -1,11 +1,16 @@
 package org.redisson;
 
+import mockit.Mock;
+import mockit.MockUp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RCountDownLatch;
+import org.redisson.api.RFuture;
+import org.redisson.pubsub.CountDownLatchPubSub;
 import org.testcontainers.shaded.org.awaitility.Awaitility;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -179,5 +184,23 @@ public class RedissonCountDownLatchTest extends RedisDockerTest {
     public void testCount() {
         RCountDownLatch latch = redisson.getCountDownLatch("latch");
         assertThat(latch.getCount()).isEqualTo(0);
+    }
+
+    @Test
+    public void testAwaitAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RCountDownLatch latch = redisson.getCountDownLatch("latch");
+        assertThat(latch.trySetCount(1)).isTrue();
+
+        CompletableFuture<RedissonCountDownLatchEntry> subscription = new CompletableFuture<>();
+        new MockUp<CountDownLatchPubSub>() {
+            @Mock
+            public CompletableFuture<RedissonCountDownLatchEntry> subscribe(String entryName, String channelName) {
+                return subscription;
+            }
+        };
+        RFuture<Boolean> waiter = latch.awaitAsync(300, TimeUnit.MILLISECONDS);
+
+        assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+        Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(subscription).isCancelled());
     }
 }

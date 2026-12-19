@@ -15,36 +15,21 @@
  */
 package org.redisson.client.protocol;
 
-import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Map.Entry;
-import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
-
 import org.redisson.api.*;
 import org.redisson.api.array.ArrayEntry;
 import org.redisson.api.array.ArrayFullInfo;
 import org.redisson.api.array.ArrayInfo;
 import org.redisson.api.bloomfilter.BloomFilterInfo;
 import org.redisson.api.bloomfilter.BloomFilterScanDumpInfo;
+import org.redisson.api.search.index.IndexInfo;
+import org.redisson.api.search.query.hybrid.HybridSearchResult;
+import org.redisson.api.stream.FastAutoClaimResult;
+import org.redisson.api.stream.StreamInfo;
+import org.redisson.api.stream.StreamMessageId;
 import org.redisson.api.tsnative.TSInfo;
 import org.redisson.api.tsnative.TSSample;
 import org.redisson.api.tsnative.TSSeriesSample;
 import org.redisson.api.tsnative.TSSeriesSamples;
-import org.redisson.api.search.index.IndexInfo;
-import org.redisson.api.search.query.SearchResult;
-import org.redisson.api.stream.FastAutoClaimResult;
-import org.redisson.api.stream.StreamInfo;
-import org.redisson.api.stream.StreamMessageId;
 import org.redisson.api.vector.VectorInfo;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.DoubleCodec;
@@ -55,6 +40,13 @@ import org.redisson.client.protocol.decoder.*;
 import org.redisson.client.protocol.pubsub.PubSubStatusDecoder;
 import org.redisson.cluster.ClusterNodeInfo;
 import org.redisson.codec.CompositeCodec;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+import java.util.Map.Entry;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 
@@ -179,6 +171,16 @@ public interface RedisCommands {
     RedisStrictCommand<Long> STRLEN = new RedisStrictCommand<Long>("STRLEN");
     RedisStrictCommand<Long> BITCOUNT = new RedisStrictCommand<Long>("BITCOUNT");
     RedisStrictCommand<Integer> BITPOS = new RedisStrictCommand<Integer>("BITPOS", new IntegerReplayConvertor());
+    // Integer replies arrive as Long whatever the codec. A primitive array holds
+    // a large page without a box per index, and feeds RBitSet.set(long[], boolean) directly.
+    RedisStrictCommand<long[]> BITRANGEINTARRAY = new RedisStrictCommand<>("BITRANGEINTARRAY",
+            (MultiDecoder<long[]>) (parts, state) -> {
+                long[] result = new long[parts.size()];
+                for (int i = 0; i < result.length; i++) {
+                    result[i] = (Long) parts.get(i);
+                }
+                return result;
+            });
     RedisStrictCommand<Void> SETBIT_VOID = new RedisStrictCommand<Void>("SETBIT", new VoidReplayConvertor());
     RedisStrictCommand<Boolean> SETBIT = new RedisStrictCommand<Boolean>("SETBIT", new BooleanReplayConvertor());
     RedisStrictCommand<Long> BITOP = new RedisStrictCommand<Long>("BITOP");
@@ -321,6 +323,11 @@ public interface RedisCommands {
                 }
             }));
 
+    RedisCommand<List<ScoredEntry<Object>>> ZMOVE = new RedisCommand("ZMOVE",
+            new ListMultiDecoder2(new CodecDecoder(), new ScoredSortedSetReplayDecoderV2<>()), new EmptyListConvertor());
+    RedisCommand<List<ScoredEntry<Object>>> ZMOVEMEMBER = new RedisCommand("ZMOVEMEMBER",
+            ZMOVE.getReplayMultiDecoder(), new EmptyListConvertor());
+
     RedisStrictCommand<Integer> ZREMRANGEBYRANK = new RedisStrictCommand<Integer>("ZREMRANGEBYRANK", new IntegerReplayConvertor());
     RedisStrictCommand<Integer> ZREMRANGEBYSCORE = new RedisStrictCommand<Integer>("ZREMRANGEBYSCORE", new IntegerReplayConvertor());
     RedisStrictCommand<Integer> ZREMRANGEBYLEX = new RedisStrictCommand<Integer>("ZREMRANGEBYLEX", new IntegerReplayConvertor());
@@ -390,6 +397,22 @@ public interface RedisCommands {
     RedisCommand<Set<Object>> SINTER = new RedisCommand<Set<Object>>("SINTER", new ObjectSetReplayDecoder<Object>());
     RedisCommand<List<Long>> SMISMEMBER = new RedisCommand<>("SMISMEMBER", new ObjectListReplayDecoder<Long>());
 
+    RedisStrictCommand<Boolean> SADDEX = new RedisStrictCommand<>("SADDEX", new BooleanReplayConvertor());
+    RedisCommand<Boolean> SPEXPIRE = new RedisCommand("SPEXPIRE", new ListFirstObjectDecoder(),
+                                            (Convertor<Boolean>) obj -> (Long) obj >= 1);
+    RedisCommand<Boolean> SPEXPIREAT = new RedisCommand("SPEXPIREAT", new ListFirstObjectDecoder(),
+                                            (Convertor<Boolean>) obj -> (Long) obj >= 1);
+    RedisCommand<Boolean> SPERSIST = new RedisCommand("SPERSIST", new ListFirstObjectDecoder(), (Convertor<Boolean>) obj -> {
+        Long val = (Long) obj;
+        if (val == -2) {
+            return null;
+        }
+
+        return val == 1;
+    });
+    RedisCommand<Long> SPTTL = new RedisCommand("SPTTL", new ListFirstObjectDecoder(), new LongReplayConvertor());
+    RedisCommand<Long> SPEXPIRETIME = new RedisCommand("SPEXPIRETIME", new ListFirstObjectDecoder(), new LongReplayConvertor());
+
     RedisStrictCommand<Long> LPOS = new RedisStrictCommand<>("LPOS");
     RedisCommand<Void> LSET = new RedisCommand<Void>("LSET", new VoidReplayConvertor());
     RedisCommand<Object> LPOP = new RedisCommand<Object>("LPOP");
@@ -437,6 +460,7 @@ public interface RedisCommands {
     RedisCommand<List<Object>> BRPOP = new RedisCommand<List<Object>>("BRPOP", new ObjectListReplayDecoder<Object>());
     RedisCommand<Map<String, Map<Object, Double>>> BZMPOP = new RedisCommand<>("BZMPOP", ZMPOP.getReplayMultiDecoder());
     RedisCommand<List<Object>> BZMPOP_SINGLE_LIST = new RedisCommand("BZMPOP", ZMPOP_VALUES.getReplayMultiDecoder(), new EmptyListConvertor());
+    RedisCommand<List<ScoredEntry<Object>>> BZMOVE = new RedisCommand("BZMOVE", ZMOVE.getReplayMultiDecoder(), new EmptyListConvertor());
     RedisCommand<Object> BLPOP_VALUE = new RedisCommand<Object>("BLPOP", new ListObjectDecoder<Object>(1));
     RedisCommand<Object> BLMOVE = new RedisCommand<Object>("BLMOVE", new ListFirstObjectDecoder());
     RedisCommand<List<Object>> BLMOVEM = new RedisCommand<>("BLMOVEM", new ObjectListReplayDecoder(), new EmptyListConvertor());
@@ -491,7 +515,7 @@ public interface RedisCommands {
     Set<String> BLOCKING_COMMAND_NAMES = new HashSet<String>(
             Arrays.asList(BRPOPLPUSH.getName(), BZPOPMIN_VALUE.getName(), BZPOPMAX_VALUE.getName(),
                     BLPOP.getName(), BRPOP.getName(), BLMOVE.getName(), BLMOVEM.getName(),
-                    BZMPOP_SINGLE_LIST.getName(), BLMPOP.getName()));
+                    BZMPOP_SINGLE_LIST.getName(), BLMPOP.getName(), BZMOVE.getName()));
 
     RedisCommand<Boolean> PFADD = new RedisCommand<Boolean>("PFADD", new BooleanReplayConvertor());
     RedisStrictCommand<Long> PFCOUNT = new RedisStrictCommand<Long>("PFCOUNT");
@@ -989,7 +1013,7 @@ public interface RedisCommands {
                     LPUSHX.getName(), RPUSHX.getName(), GEOADD.getName(), XADD.getName(), APPEND.getName(),
                     DECR.getName(), "DECRBY", INCR.getName(), INCRBY.getName(), ZINCRBY.getName(),
                     "HINCRBYFLOAT", "HINCRBY", "INCRBYFLOAT", "INCREX", SETNX.getName(), MSETNX.getName(),
-                    HSETNX.getName(), GCRA.getName()));
+                    HSETNX.getName(), GCRA.getName(), ZMOVE.getName(), ZMOVEMEMBER.getName()));
 
     RedisStrictCommand<Long> JSON_STRLEN = new RedisStrictCommand<>("JSON.STRLEN");
     RedisCommand<List<Long>> JSON_STRLEN_LIST = new RedisCommand("JSON.STRLEN", new ObjectListReplayDecoder<Long>(), new LongReplayConvertor());
@@ -1092,11 +1116,7 @@ public interface RedisCommands {
 
     RedisCommand<Void> FT_SYNUPDATE = new RedisCommand("FT.SYNUPDATE", new VoidReplayConvertor());
 
-    RedisCommand<SearchResult> HYBRID_SEARCH =
-            new RedisCommand<>("FT.HYBRID", new ListMultiDecoder2(
-                    new HybridSearchResultDecoder(),
-                    new ObjectListReplayDecoder<>(),
-                    new ObjectMapReplayDecoder()));
+    RedisCommand<HybridSearchResult> HYBRID_SEARCH = new RedisCommand("FT.HYBRID", new HybridSearchResultDecoder());
 
     RedisCommand<Long> BF_CARD = new RedisCommand("BF.CARD", new LongReplayConvertor());
 
@@ -1226,8 +1246,6 @@ public interface RedisCommands {
     RedisCommand<List<TSSample>> TS_REVRANGE = new RedisCommand<>("TS.REVRANGE",
                         new ListMultiDecoder2(new TimeSeriesSampleListDecoder(), new CodecDecoder()));
 
-    // first() asks for one sample and wants that sample, not a list holding it. Trimming in the
-    // decoder keeps it a single command whose batch response matches its declared type.
     RedisCommand<TSSample> TS_RANGE_FIRST = new RedisCommand<>("TS.RANGE",
                         new ListMultiDecoder2(new TimeSeriesFirstSampleDecoder(), new CodecDecoder()));
 
@@ -1266,11 +1284,6 @@ public interface RedisCommands {
                         new ListMultiDecoder2(new TimeSeriesInfoDecoder(),
                                 new CodecDecoder(), new CodecDecoder()));
 
-    // TS.INFO is also the only source for a series' sample count, its two boundary timestamps and
-    // its labels. Each gets its own command projecting that one field rather than a TS_INFO call
-    // mapped afterwards: a batch collects what the queued command decoded, so a mapping applied
-    // after the fact would leave BatchResult#getResponses() holding a TSInfo where the caller's
-    // method promised a count, a timestamp or a label map.
     RedisCommand<Long> TS_INFO_TOTAL_SAMPLES = new RedisCommand<>("TS.INFO",
                         new ListMultiDecoder2(new TimeSeriesInfoFieldDecoder<>(TSInfo::getTotalSamples),
                                 new CodecDecoder(), new CodecDecoder()));
@@ -1289,11 +1302,17 @@ public interface RedisCommands {
                         new ListMultiDecoder2(new TimeSeriesInfoFieldDecoder<>(TSInfo::getLabels),
                                 new CodecDecoder(), new CodecDecoder()));
 
-    // Declared last on purpose: an interface field initializer may not refer to a field declared
-    // below it by simple name, and this set names commands from across the whole file.
     Set<RedisCommand> BLOCKING_COMMANDS = new HashSet<>(Arrays.asList(
             XREAD_BLOCKING_SINGLE, XREAD_BLOCKING, XREADGROUP_BLOCKING_SINGLE, XREADGROUP_BLOCKING,
             XREAD_BLOCKING_SINGLE_V2, XREAD_BLOCKING_V2, XREADGROUP_BLOCKING_SINGLE_V2,
             XREADGROUP_BLOCKING_V2, TS_READ_BLOCKING));
+
+    RedisStrictCommand<Boolean> BLESS_SET =
+            new RedisStrictCommand<>("BLESS", "SET", new BooleanReplayConvertor());
+    RedisStrictCommand<Boolean> BLESS_CLEAR =
+            new RedisStrictCommand<>("BLESS", "CLEAR", new BooleanReplayConvertor());
+    RedisStrictCommand<Boolean> BLESS_GET = new RedisStrictCommand<>("BLESS", "GET",
+            (parts, state) -> parts.contains("NO-EVICT"));
+
 
 }

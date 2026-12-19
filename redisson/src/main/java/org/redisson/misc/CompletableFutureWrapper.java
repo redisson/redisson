@@ -37,7 +37,6 @@ public class CompletableFutureWrapper<V> implements RFuture<V> {
     }
 
     private final CompletableFuture<V> future;
-    private CompletableFuture<V> lastFuture;
 
     public CompletableFutureWrapper(V value) {
         this(CompletableFuture.completedFuture(value));
@@ -50,17 +49,14 @@ public class CompletableFutureWrapper<V> implements RFuture<V> {
 
     public CompletableFutureWrapper(CompletionStage<V> stage) {
         this.future = stage.toCompletableFuture();
-        this.lastFuture = future;
     }
 
     public CompletableFutureWrapper(CompletableFuture<V> future) {
         this.future = future;
-        this.lastFuture = future;
     }
 
     public CompletableFutureWrapper(List<CompletableFuture<?>> futures) {
         this.future = (CompletableFuture<V>) CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
-        this.lastFuture = future;
     }
 
     @Override

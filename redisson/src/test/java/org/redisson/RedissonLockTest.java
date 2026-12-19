@@ -1,5 +1,12 @@
 package org.redisson;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
+import mockit.Mock;
+import mockit.MockUp;
 import org.joor.Reflect;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -7,10 +14,13 @@ import org.redisson.api.*;
 import org.redisson.client.*;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.config.Config;
+import org.redisson.pubsub.LockPubSub;
 import org.redisson.renewal.LockEntry;
 import org.redisson.renewal.LockTask;
 import org.testcontainers.containers.GenericContainer;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
@@ -284,6 +294,36 @@ public class RedissonLockTest extends BaseConcurrentTest {
         assertThat(lock.remainTimeToLive()).isEqualTo(-2);
         lock.lock();
         assertThat(lock.remainTimeToLive()).isBetween(redisson.getConfig().getLockWatchdogTimeout() - 10, redisson.getConfig().getLockWatchdogTimeout());
+    }
+
+    @Test
+    public void testUpdateLeaseTime() {
+        RLock lock = redisson.getLock("test-lock:1");
+        lock.lock(5, TimeUnit.SECONDS);
+        assertThat(lock.updateLeaseTime(Duration.ofSeconds(10))).isTrue();
+        assertThat(lock.remainTimeToLive()).isBetween(9000L, 10000L);
+        lock.unlock();
+
+        assertThat(lock.isLocked()).isFalse();
+        assertThat(lock.updateLeaseTime(Duration.ofSeconds(10))).isFalse();
+        assertThat(lock.setLeaseTimeIfNotSet(Duration.ofSeconds(10))).isFalse();
+
+        lock.lock();
+        assertThat(lock.updateLeaseTime(Duration.ofSeconds(10))).isFalse();
+        lock.unlock();
+    }
+
+    @Test
+    public void testSetLeaseTimeIfNotSet() {
+        RLock lock = redisson.getLock("test-lock:1");
+        lock.lock();
+        assertThat(lock.setLeaseTimeIfNotSet(Duration.ofSeconds(2))).isTrue();
+        assertThat(lock.remainTimeToLive()).isBetween(1000L, 2000L);
+        await().atMost(3, TimeUnit.SECONDS).until(() -> !lock.isLocked());
+
+        lock.lock(5, TimeUnit.SECONDS);
+        assertThat(lock.setLeaseTimeIfNotSet(Duration.ofSeconds(10))).isFalse();
+        lock.unlock();
     }
 
     @Test
@@ -632,5 +672,84 @@ public class RedissonLockTest extends BaseConcurrentTest {
             }
 
         }, NOTIFY_KEYSPACE_EVENTS, "Egx");
+    }
+
+    @Test
+    public void testCancelledTryLockAsyncPassesTheUnlockMessageOn() throws Exception {
+        RLock lock = redisson.getLock("lock");
+        assertThat(lock.tryLockAsync(0, -1, TimeUnit.MILLISECONDS, 1001L).get()).isTrue();
+
+        RFuture<Boolean> waiter1 = lock.tryLockAsync(10, -1, TimeUnit.SECONDS, 1002L);
+        Thread.sleep(300);
+        RFuture<Boolean> waiter2 = lock.tryLockAsync(10, -1, TimeUnit.SECONDS, 1003L);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        lock.unlockAsync(1001L).get();
+
+        assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+        lock.unlockAsync(1003L).get();
+    }
+
+    @Test
+    public void testTryLockAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RLock lock = redisson.getLock("lock");
+        assertThat(lock.tryLockAsync(0, -1, TimeUnit.MILLISECONDS, 1001L).get()).isTrue();
+
+        CompletableFuture<RedissonLockEntry> subscription = new CompletableFuture<>();
+        new MockUp<LockPubSub>() {
+            @Mock
+            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+                return subscription;
+            }
+        };
+        RFuture<Boolean> waiter = lock.tryLockAsync(300, -1, TimeUnit.MILLISECONDS, 1002L);
+
+        assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+        await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(subscription).isCancelled());
+        lock.unlockAsync(1001L).get();
+    }
+
+    @Test
+    public void testTryLockAsyncWaitTimeEndsWhileSubscribeIsOnItsWay() throws Exception {
+        AtomicBoolean subscribeSent = new AtomicBoolean();
+        Config config = createConfig();
+        // SUBSCRIBE is sent a second late, so the wait time ends while it is on its way
+        config.setNettyHook(new DefaultNettyHook() {
+            @Override
+            public void afterChannelInitialization(Channel channel) {
+                channel.pipeline().addFirst(new ChannelOutboundHandlerAdapter() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                        if (msg instanceof ByteBuf
+                                && ((ByteBuf) msg).toString(StandardCharsets.UTF_8).contains("\r\nSUBSCRIBE\r\n")) {
+                            ctx.executor().schedule(() -> {
+                                ctx.writeAndFlush(msg, promise);
+                                subscribeSent.set(true);
+                            }, 1, TimeUnit.SECONDS);
+                            return;
+                        }
+                        super.write(ctx, msg, promise);
+                    }
+                });
+            }
+        });
+        RedissonClient client = Redisson.create(config);
+        try {
+            RLock lock = client.getLock("lock");
+            assertThat(lock.tryLockAsync(0, -1, TimeUnit.MILLISECONDS, 1001L).get()).isTrue();
+
+            RFuture<Boolean> waiter = lock.tryLockAsync(300, -1, TimeUnit.MILLISECONDS, 1002L);
+            assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+
+            // SUBSCRIBE is answered after the wait time is over: the subscription is released
+            await().atMost(3, TimeUnit.SECONDS).untilTrue(subscribeSent);
+            RTopic channel = redisson.getTopic("redisson_lock__channel:{lock}");
+            await().pollDelay(Duration.ofMillis(500)).atMost(3, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertThat(channel.countSubscribers()).isZero());
+            lock.unlockAsync(1001L).get();
+        } finally {
+            client.shutdown();
+        }
     }
 }

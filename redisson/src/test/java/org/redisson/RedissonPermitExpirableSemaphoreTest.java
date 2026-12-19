@@ -685,4 +685,168 @@ public class RedissonPermitExpirableSemaphoreTest extends BaseConcurrentTest {
         t2.join();
         assertThat(successCount.get()).isEqualTo(2);
     }
+
+    @Test
+    public void testCancelledTryAcquireAsyncPassesTheReleaseMessageOn() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<List<String>> waiter1 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        Thread.sleep(300);
+        RFuture<List<String>> waiter2 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release(id);
+
+        List<String> ids = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertThat(ids).isNotEmpty();
+        s.release(ids);
+    }
+
+    @Test
+    public void testReleaseOfTwoPermitsWakesTwoAsyncWaiters() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(2);
+        List<String> ids = s.acquire(2);
+
+        RFuture<List<String>> waiter1 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        RFuture<List<String>> waiter2 = s.tryAcquireAsync(1, 10_000, 60_000, TimeUnit.MILLISECONDS);
+        Thread.sleep(300);
+
+        s.release(ids);
+
+        try {
+            List<String> ids1 = waiter1.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            List<String> ids2 = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(ids1).isNotEmpty();
+            assertThat(ids2).isNotEmpty();
+            s.release(ids1);
+            s.release(ids2);
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testCancelledAcquireAsyncDoesNotKeepThePermit() throws Exception {
+        // a name of its own: where the cancel doesn't work, the waiters stay and would take permits of later tests
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-cancelled-acquire");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter1 = s.acquireAsync();
+        Thread.sleep(300);
+        RFuture<String> waiter2 = s.acquireAsync();
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release(id);
+
+        try {
+            String id2 = waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(id2).isNotNull();
+            s.release(id2);
+            assertThat(s.availablePermits()).isEqualTo(1);
+        } finally {
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testCancelledTryAcquireAsyncOfOnePermitDoesNotKeepThePermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-cancelled-try-acquire");
+        s.trySetPermits(1);
+        String id = s.acquire();
+
+        RFuture<String> waiter = s.tryAcquireAsync(10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        waiter.cancel(false);
+        s.release(id);
+
+        Thread.sleep(500);
+        assertThat(s.availablePermits()).isEqualTo(1);
+        assertThat(s.acquiredPermits()).isZero();
+    }
+
+    @Test
+    public void testTryAcquireAsyncWhileTheOnlyPermitIsLeased() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test");
+        s.trySetPermits(1);
+        String id = s.acquire(60, TimeUnit.SECONDS);
+
+        assertThat(s.tryAcquireAsync().toCompletableFuture().get(3, TimeUnit.SECONDS)).isNull();
+        assertThat(s.tryAcquireAsync(1).toCompletableFuture().get(3, TimeUnit.SECONDS)).isEmpty();
+        s.release(id);
+    }
+
+    @Test
+    public void testAsyncWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        // a name of its own: a waiter that is left would take permits of later tests
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-smaller-async-waiter");
+        s.trySetPermits(3);
+        List<String> ids = s.acquire(3);
+
+        RFuture<List<String>> waiter1 = s.acquireAsync(3);
+        Thread.sleep(300);
+        RFuture<List<String>> waiter2 = s.tryAcquireAsync(1, 10, 60, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release(ids.get(0));
+
+        try {
+            assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).hasSize(1);
+            assertThat(waiter1.toCompletableFuture()).isNotDone();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testBlockedWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-smaller-blocked-waiter");
+        s.trySetPermits(3);
+        List<String> ids = s.acquire(3);
+
+        AtomicBoolean acquired = new AtomicBoolean();
+        Thread waiter1 = new Thread(() -> {
+            try {
+                s.acquire(3);
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        Thread waiter2 = new Thread(() -> {
+            try {
+                acquired.set(s.tryAcquire(10, 60, TimeUnit.SECONDS) != null);
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        waiter1.start();
+        Thread.sleep(300);
+        waiter2.start();
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release(ids.get(0));
+
+        try {
+            waiter2.join(3_000);
+            assertThat(acquired).isTrue();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            waiter1.interrupt();
+            waiter2.interrupt();
+            waiter1.join();
+            waiter2.join();
+        }
+    }
 }

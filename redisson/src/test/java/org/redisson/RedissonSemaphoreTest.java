@@ -1,17 +1,24 @@
 package org.redisson;
 
+import mockit.Mock;
+import mockit.MockUp;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.redisson.api.RFuture;
 import org.redisson.api.RSemaphore;
+import org.redisson.pubsub.SemaphorePubSub;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class RedissonSemaphoreTest extends BaseConcurrentTest {
 
@@ -365,4 +372,197 @@ public class RedissonSemaphoreTest extends BaseConcurrentTest {
         assertThat(lockedCounter.get()).isEqualTo(iterations);
     }
 
+    @Test
+    public void testTrySetPermitsWithTTLRejectsInvalidDuration() {
+        RSemaphore semaphore = redisson.getSemaphore("testTrySetPermitsWithTTLRejectsInvalidDuration");
+
+        // Zero duration
+        assertThatThrownBy(() -> semaphore.trySetPermits(10, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("timeToLive must be at least 1 ms");
+
+        // Negative duration
+        assertThatThrownBy(() -> semaphore.trySetPermits(10, Duration.ofMillis(-100)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("timeToLive must be at least 1 ms");
+
+        // Positive but below 1 ms: toMillis() truncates to 0, which would be sent as 'PX 0'
+        assertThatThrownBy(() -> semaphore.trySetPermits(10, Duration.ofNanos(500_000)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("timeToLive must be at least 1 ms");
+
+        assertThat(semaphore.isExists()).isFalse();
+
+        // Smallest valid value is still accepted
+        assertThat(semaphore.trySetPermits(10, Duration.ofMillis(1))).isTrue();
+    }
+
+    @Test
+    public void testCancelledTryAcquireAsyncPassesTheReleaseMessageOn() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(1);
+        s.acquire();
+
+        RFuture<Boolean> waiter1 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+        RFuture<Boolean> waiter2 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release();
+
+        assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+        s.release();
+    }
+
+    @Test
+    public void testCancelledAcquireAsyncPassesTheReleaseMessageOn() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(1);
+        s.acquire();
+
+        RFuture<Void> waiter1 = s.acquireAsync(1);
+        Thread.sleep(300);
+        RFuture<Void> waiter2 = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        waiter1.cancel(false);
+        s.release();
+
+        waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        s.release();
+    }
+
+    @Test
+    public void testReleaseOfTwoPermitsWakesTwoAsyncWaiters() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(2);
+        s.acquire(2);
+
+        RFuture<Void> waiter1 = s.acquireAsync(1);
+        RFuture<Void> waiter2 = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        s.release(2);
+
+        try {
+            waiter1.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+        s.release(2);
+    }
+
+    @Test
+    public void testAddPermitsWakesAnAsyncWaiterForEachPermit() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(0);
+
+        RFuture<Boolean> waiter1 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        RFuture<Boolean> waiter2 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        RFuture<Boolean> waiter3 = s.tryAcquireAsync(1, 10, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        s.addPermits(3);
+
+        try {
+            assertThat(waiter1.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(waiter3.toCompletableFuture().get(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+            waiter3.cancel(false);
+        }
+        s.release(3);
+    }
+
+    @Test
+    public void testTryAcquireAsyncWaitTimeEndsDuringSubscribe() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(1);
+        s.acquire();
+
+        CompletableFuture<RedissonSemaphoreEntry> subscription = new CompletableFuture<>();
+        new MockUp<SemaphorePubSub>() {
+            @Mock
+            public CompletableFuture<RedissonSemaphoreEntry> subscribe(String entryName, String channelName) {
+                return subscription;
+            }
+        };
+        RFuture<Boolean> waiter = s.tryAcquireAsync(1, 300, TimeUnit.MILLISECONDS);
+
+        assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
+        Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(subscription).isCancelled());
+        s.release();
+    }
+
+    @Test
+    public void testAsyncWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(0);
+
+        RFuture<Void> waiter1 = s.acquireAsync(3);
+        Thread.sleep(300);
+        RFuture<Void> waiter2 = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release();
+
+        try {
+            waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(waiter1.toCompletableFuture()).isNotDone();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testBlockedWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(0);
+
+        AtomicBoolean acquired = new AtomicBoolean();
+        Thread waiter1 = new Thread(() -> {
+            try {
+                s.acquire(3);
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        Thread waiter2 = new Thread(() -> {
+            try {
+                acquired.set(s.tryAcquire(1, 10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        waiter1.start();
+        Thread.sleep(300);
+        waiter2.start();
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release();
+
+        try {
+            waiter2.join(3_000);
+            assertThat(acquired).isTrue();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.interrupt();
+            waiter2.interrupt();
+            waiter1.join();
+            waiter2.join();
+        }
+    }
 }

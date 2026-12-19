@@ -21,6 +21,7 @@ import io.quarkus.cache.CacheManagerInfo;
 import io.quarkus.cache.runtime.CacheManagerImpl;
 import io.quarkus.runtime.RuntimeValue;
 import io.quarkus.runtime.annotations.Recorder;
+import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
 import java.util.Collections;
@@ -56,6 +57,13 @@ public class RedissonCacheBuildRecorder {
             @SuppressWarnings({ "rawtypes", "unchecked" })
             public Supplier<CacheManager> get(Context context) {
                 return () -> {
+                    for (String name : ConfigProvider.getConfig().getPropertyNames()) {
+                        if (name.startsWith("cache.redisson.")) {
+                            LOGGER.warnf("%s is ignored, the Redisson cache settings are read from quarkus.cache.redisson. "
+                                    + "Rename it to quarkus.%s", name, name);
+                        }
+                    }
+
                     Set<RedissonCacheInfo> cacheInfos = RedissonCacheInfoBuilder.build(context.cacheNames(), redisCacheConfigRV.getValue());
                     if (cacheInfos.isEmpty()) {
                         return new CacheManagerImpl(Collections.emptyMap());

@@ -41,9 +41,9 @@ public class LockPubSub extends PublishSubscribe<RedissonLockEntry> {
     @Override
     protected void onMessage(RedissonLockEntry value, Long message) {
         if (message.equals(UNLOCK_MESSAGE)) {
-            value.tryRunListener();
-
             value.getLatch().release();
+
+            value.tryRunListener();
         } else if (message.equals(READ_UNLOCK_MESSAGE)) {
             value.tryRunAllListeners();
 

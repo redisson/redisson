@@ -19,11 +19,11 @@ import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.client.protocol.decoder.ContainsDecoder;
 import org.redisson.command.CommandAsyncExecutor;
-import org.redisson.misc.AsyncChunkProcessor;
-import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
 /**
  *
@@ -32,17 +32,13 @@ import java.util.concurrent.CompletionStage;
  */
 public class ReadLockTask extends LockTask {
 
-    public ReadLockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize) {
-        super(internalLockLeaseTime, executor, chunkSize);
+    public ReadLockTask(long internalLockLeaseTime, CommandAsyncExecutor executor, int chunkSize, LongSupplier registrationIdGenerator) {
+        super(internalLockLeaseTime, executor, chunkSize, registrationIdGenerator);
     }
 
     @Override
-    CompletionStage<Void> renew(Iterator<String> iter, int chunkSize) {
-        return AsyncChunkProcessor.processAll(iter, chunkSize, this::buildChunk);
-    }
-
-    private ChunkExecution<List<Object>> buildChunk(Iterator<String> iter, int chunkSize) {
-        Map<String, List<Long>> name2threadIds = new HashMap<>();
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize, AtomicBoolean replicasLag) {
+        Map<String, Map<Long, List<Long>>> name2threadIds = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
 
@@ -77,7 +73,12 @@ public class ReadLockTask extends LockTask {
             args.add(lockNames.size());
             args.addAll(lockNames);
 
-            List<Long> threadIds = new ArrayList<>(snapshot.keySet());
+            Map<Long, List<Long>> threadIds = new LinkedHashMap<>();
+            for (Long id : snapshot.keySet()) {
+                // the ids of the holds the renewal is computed for, so a "gone" result removes
+                // exactly those and a hold taken after it stays
+                threadIds.put(id, entry.getRegistrationIds(id));
+            }
             name2threadIds.put(key, threadIds);
         }
 
@@ -88,7 +89,7 @@ public class ReadLockTask extends LockTask {
 
         String firstName = keys.get(0).toString();
 
-        CompletionStage<List<Object>> f = executor.syncedEval(firstName, LongCodec.INSTANCE,
+        CompletionStage<List<Object>> f = eval(replicasLag, firstName, LongCodec.INSTANCE,
                 new RedisCommand<>("EVAL", new ContainsDecoder<>(keys)),
           "local result = {} " +
                 "local argIdx = 2 " +
@@ -101,13 +102,18 @@ public class ReadLockTask extends LockTask {
                         "if (counter ~= false) then " +
                             "anyAlive = true; " +
                             "for c=counter, 1, -1 do " +
-                                "redis.call('pexpire', KEYS[i+1] .. ':' .. ARGV[argIdx] .. ':rwlock_timeout:' .. c, ARGV[1]); " +
+                                "local timeoutKey = KEYS[i+1] .. ':' .. ARGV[argIdx] .. ':rwlock_timeout:' .. c; " +
+                                "if (redis.call('pttl', timeoutKey) < tonumber(ARGV[1])) then " +
+                                    "redis.call('pexpire', timeoutKey, ARGV[1]); " +
+                                "end; " +
                             "end; " +
                         "end; " +
                         "argIdx = argIdx + 1; " +
                     "end; " +
                     "if (anyAlive) then " +
-                        "redis.call('pexpire', KEYS[i], ARGV[1]); " +
+                        "if (redis.call('pttl', KEYS[i]) < tonumber(ARGV[1])) then " +
+                            "redis.call('pexpire', KEYS[i], ARGV[1]); " +
+                        "end; " +
                         "table.insert(result, 1); " +
                     "else " +
                         "table.insert(result, 0); " +
@@ -117,33 +123,42 @@ public class ReadLockTask extends LockTask {
                 keysArgs,
                 args.toArray());
 
-        return new ChunkExecution<>(f, existingNames -> {
+        return f.thenAccept(existingNames -> {
             keys.removeAll(existingNames);
             for (Object k : keys) {
                 String key = k.toString();
-                List<Long> threadIds = name2threadIds.get(key);
+                Map<Long, List<Long>> threadIds = name2threadIds.get(key);
                 if (threadIds != null) {
-                    for (Long threadId : threadIds) {
-                        cancelExpirationRenewal(key, threadId);
-                    }
+                    threadIds.forEach((threadId, registrationIds) ->
+                            cancelExpirationRenewal(key, threadId, registrationIds));
                 }
             }
         });
     }
 
     public void add(String rawName, String lockName, long threadId, String keyPrefix) {
-        addSlotName(rawName);
-
         ReadLockEntry entry = new ReadLockEntry();
-        entry.addThreadId(threadId, lockName, keyPrefix);
+        entry.addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
 
-        ReadLockEntry oldEntry = (ReadLockEntry) name2entry.putIfAbsent(rawName, entry);
-        if (oldEntry != null) {
-            oldEntry.addThreadId(threadId, lockName, keyPrefix);
-        } else {
-            if (tryRun()) {
-                schedule();
+        // The insert and the update of an entry that is already there are one compute(), as in
+        // RenewalTask.add, which cannot be used here because it does not pass the key prefix. A
+        // cancel removes an entry in a compute() too, when its last thread leaves. An update made
+        // after the map call would add this thread to an entry that another reader's unlock has
+        // just removed from the map: the read lock would be held and never renewed
+        LockEntry current = name2entry.compute(rawName, (k, oldEntry) -> {
+            addSlotName(rawName);
+
+            if (oldEntry == null) {
+                return entry;
             }
+            ((ReadLockEntry) oldEntry).addThreadId(threadId, lockName, keyPrefix, nextRegistrationId());
+            return oldEntry;
+        });
+
+        // only the add() that inserted the entry arms a timeout, after compute() returns: see
+        // RenewalTask.add
+        if (current == entry) {
+            schedule();
         }
     }
 

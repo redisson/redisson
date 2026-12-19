@@ -34,6 +34,13 @@ package org.redisson.executor;
 
 import java.io.Serializable;
 import java.text.ParseException;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.zone.ZoneOffsetTransition;
+import java.time.zone.ZoneRules;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
@@ -1021,9 +1028,85 @@ public final class CronExpression implements Serializable, Cloneable {
     ////////////////////////////////////////////////////////////////////////////
 
     public Date getTimeAfter(Date afterTime) {
+        TimeZone zone = getTimeZone();
+        Date next = getTimeAfter(afterTime, zone);
+
+        // When the clocks go back, a job at fixed times of day still runs once, as before. A job that runs every hour
+        // or several times an hour keeps running through the repeated hour, like the wildcard jobs of cron.
+        if (!isWildcardSchedule()) {
+            return next;
+        }
+
+        ZoneId zoneId;
+        try {
+            zoneId = zone.toZoneId();
+        } catch (DateTimeException e) {
+            return next;
+        }
+        // The corrections below read the rules of the zone id. A TimeZone built with its own rules (for example a
+        // SimpleTimeZone under a region id) does not follow them, so leave its result as it is.
+        if (!zone.hasSameRules(TimeZone.getTimeZone(zoneId))) {
+            return next;
+        }
+        ZoneRules rules = zoneId.getRules();
+        Instant after = afterTime.toInstant();
+
+        // The search below sets wall clock fields, and Calendar resolves a wall clock time that happens twice (when
+        // the clocks go back) to its second occurrence. Use the first one if it is still ahead.
+        if (next != null) {
+            LocalDateTime wallTime = LocalDateTime.ofInstant(next.toInstant(), zoneId);
+            for (ZoneOffset offset : rules.getValidOffsets(wallTime)) {
+                Instant occurrence = wallTime.toInstant(offset);
+                if (occurrence.isAfter(after) && occurrence.isBefore(next.toInstant())) {
+                    next = Date.from(occurrence);
+                }
+            }
+        }
+
+        // When the clocks go back between afterTime and the time found, the wall clock repeats a stretch of time the
+        // search, which only moves the wall clock forward, never comes back to. Search that stretch again with the
+        // offset that applies after the change.
+        ZoneOffsetTransition transition = rules.nextTransition(after);
+        if (transition != null && transition.isOverlap()
+                && (next == null || transition.getInstant().isBefore(next.toInstant()))) {
+            Date repeated = getTimeAfter(new Date(transition.getInstant().toEpochMilli() - 1000),
+                    TimeZone.getTimeZone(transition.getOffsetAfter()));
+            ZoneOffsetTransition following = rules.nextTransition(transition.getInstant());
+            if (repeated != null && (next == null || repeated.before(next))
+                    && (following == null || repeated.toInstant().isBefore(following.getInstant()))) {
+                next = repeated;
+            }
+        }
+        return next;
+    }
+
+    /**
+     * Like the wildcard jobs of cron, which are the only ones run again in a repeated hour: true when the minutes or
+     * hours field is written with <code>*</code> or an increment (<code>/</code>) and matches more than one value. A
+     * list of fixed times such as <code>0,30</code> is not a wildcard.
+     */
+    private boolean isWildcardSchedule() {
+        StringTokenizer fields = new StringTokenizer(cronExpression, " \t", false);
+        for (int i = 0; i <= HOUR && fields.hasMoreTokens(); i++) {
+            String field = fields.nextToken();
+            if (i == MINUTE && isWildcardField(field) && minutes.subSet(0, 60).size() > 1) {
+                return true;
+            }
+            if (i == HOUR && isWildcardField(field) && hours.subSet(0, 24).size() > 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isWildcardField(String field) {
+        return field.indexOf('*') >= 0 || field.indexOf('/') >= 0;
+    }
+
+    private Date getTimeAfter(Date afterTime, TimeZone zone) {
 
         // Computation is based on Gregorian year only.
-        Calendar cl = new java.util.GregorianCalendar(getTimeZone());
+        Calendar cl = new java.util.GregorianCalendar(zone);
 
         // move ahead one second, since we're computing the time *after* the
         // given time
@@ -1132,7 +1215,7 @@ public final class CronExpression implements Serializable, Cloneable {
                         day = getLastDayOfMonth(mon, cl.get(Calendar.YEAR));
                         day -= lastdayOffset;
 
-                        java.util.Calendar tcal = java.util.Calendar.getInstance(getTimeZone());
+                        java.util.Calendar tcal = java.util.Calendar.getInstance(zone);
                         tcal.set(Calendar.SECOND, 0);
                         tcal.set(Calendar.MINUTE, 0);
                         tcal.set(Calendar.HOUR_OF_DAY, 0);
@@ -1168,7 +1251,7 @@ public final class CronExpression implements Serializable, Cloneable {
                     t = day;
                     day = daysOfMonth.first();
 
-                    java.util.Calendar tcal = java.util.Calendar.getInstance(getTimeZone());
+                    java.util.Calendar tcal = java.util.Calendar.getInstance(zone);
                     tcal.set(Calendar.SECOND, 0);
                     tcal.set(Calendar.MINUTE, 0);
                     tcal.set(Calendar.HOUR_OF_DAY, 0);

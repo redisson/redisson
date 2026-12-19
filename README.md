@@ -4,7 +4,9 @@
 
 Redisson is the Java Client and Real-Time Data Platform for Valkey and Redis.
 
-Redisson greatly extends the capabilities of Valkey and Redis by providing additional services and data structures not natively available in either platform. This enhancement includes distributed Java collections, objects, and service implementations.
+**Top 1% of all Maven Central publishers by popularity.**
+
+Redisson greatly extends the capabilities of Valkey and Redis by providing additional services and data structures not natively available in either platform. It includes distributed Java collections, objects, reliable queues and service implementations.
 
 ## Features
 
@@ -13,6 +15,7 @@ Redisson greatly extends the capabilities of Valkey and Redis by providing addit
 * Android compatible
 * [Redis](https://redis.io) compatible - from 3.0 up to the latest version
 * [Valkey](https://valkey.io) compatible - from 7.2.5 up to the latest version
+* [Dragonfly](https://www.dragonflydb.io) compatible - tested with Redisson 4.8.0 and Dragonfly 2.1.0 in single mode. Start Dragonfly with `--default_lua_flags=allow-undeclared-keys`, which `RReadWriteLock` needs. `RClientSideCaching` didn't work in that test.
 * Supported Valkey and Redis deployment types
     * [Proxy](https://redisson.pro/docs/configuration/#proxy-mode)
     * [Multi-Cluster](https://redisson.pro/docs/configuration/#multi-cluster-mode)
@@ -55,7 +58,7 @@ Redisson greatly extends the capabilities of Valkey and Redis by providing addit
 * [Services](https://redisson.pro/docs/data-and-services/services)  
     Remote service, Live Object service, Executor service, Scheduler service, MapReduce service
 * [Microservices integration](https://redisson.pro/docs/microservices-integration)  
-    Helidon, Micronaut, Quarkus
+    Helidon, Micronaut, Quarkus, Eclipse JNoSQL
 * [Integration with Spring framework](https://redisson.pro/docs/integration-with-spring)  
     Spring Boot Starter, Spring Cache, Spring Session, Spring Transaction Manager, Spring Cloud Stream, Spring Data Redis
 * [Web Session Management](https://redisson.pro/docs/web-session-management)  

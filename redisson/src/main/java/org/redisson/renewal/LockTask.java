@@ -19,11 +19,11 @@ import org.redisson.client.codec.LongCodec;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.client.protocol.decoder.ContainsDecoder;
 import org.redisson.command.CommandAsyncExecutor;
-import org.redisson.misc.AsyncChunkProcessor;
-import org.redisson.misc.AsyncChunkProcessor.ChunkExecution;
 
 import java.util.*;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
 /**
  *
@@ -33,17 +33,14 @@ import java.util.concurrent.CompletionStage;
 public class LockTask extends RenewalTask {
 
     public LockTask(long internalLockLeaseTime,
-                    CommandAsyncExecutor executor, int chunkSize) {
-        super(internalLockLeaseTime, executor, chunkSize);
+                    CommandAsyncExecutor executor, int chunkSize, LongSupplier registrationIdGenerator) {
+        super(internalLockLeaseTime, executor, chunkSize, registrationIdGenerator);
     }
 
     @Override
-    CompletionStage<Void> renew(Iterator<String> iter, int chunkSize) {
-        return AsyncChunkProcessor.processAll(iter, chunkSize, this::buildChunk);
-    }
-
-    private ChunkExecution<List<String>> buildChunk(Iterator<String> iter, int chunkSize) {
+    CompletionStage<Void> renewChunk(Iterator<String> iter, int chunkSize, AtomicBoolean replicasLag) {
         Map<String, Long> name2threadId = new HashMap<>(chunkSize);
+        Map<String, List<Long>> name2registration = new HashMap<>(chunkSize);
         List<Object> args = new ArrayList<>(chunkSize + 1);
         args.add(internalLockLeaseTime);
 
@@ -70,6 +67,9 @@ public class LockTask extends RenewalTask {
             keys.add(key);
             args.add(lockName);
             name2threadId.put(key, threadId);
+            // the ids of the holds the renewal is computed for, so a "gone" result removes
+            // exactly those and a hold taken after it stays
+            name2registration.put(key, entry.getRegistrationIds(threadId));
         }
 
         // No valid entries found - signal completion
@@ -79,7 +79,7 @@ public class LockTask extends RenewalTask {
 
         String firstName = keys.get(0);
 
-        CompletionStage<List<String>> f = executor.syncedEval(firstName, LongCodec.INSTANCE,
+        CompletionStage<List<String>> f = eval(replicasLag, firstName, LongCodec.INSTANCE,
                 new RedisCommand<>("EVAL", new ContainsDecoder<>(keys)),
                   "local result = {} " +
                         "for i = 1, #KEYS, 1 do " +
@@ -94,17 +94,17 @@ public class LockTask extends RenewalTask {
                 new ArrayList<>(keys),
                 args.toArray());
 
-        return new ChunkExecution<>(f, existingNames -> {
+        return f.thenAccept(existingNames -> {
             keys.removeAll(existingNames);
             for (String key : keys) {
-                cancelExpirationRenewal(key, name2threadId.get(key));
+                cancelExpirationRenewal(key, name2threadId.get(key), name2registration.get(key));
             }
         });
     }
 
     public void add(String rawName, String lockName, long threadId) {
         LockEntry entry = new LockEntry();
-        entry.addThreadId(threadId, lockName);
+        entry.addThreadId(threadId, lockName, nextRegistrationId());
 
         add(rawName, lockName, threadId, entry);
     }

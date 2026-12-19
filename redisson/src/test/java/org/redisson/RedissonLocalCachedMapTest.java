@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLocalCachedMap;
 import org.redisson.api.RMap;
+import org.redisson.api.RTransaction;
+import org.redisson.api.TransactionOptions;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.listener.LocalCacheInvalidateListener;
 import org.redisson.api.map.MapLoader;
@@ -835,6 +837,34 @@ public class RedissonLocalCachedMapTest extends BaseMapTest {
 
         Awaitility.await().atMost(Durations.ONE_SECOND)
                 .untilAsserted(() -> assertThat(cache.size()).isEqualTo(0));
+    }
+
+    @Test
+    public void testUseObjectAsCacheKeyWithTransaction() {
+        RLocalCachedMap<String, Integer> map = redisson.getLocalCachedMap(
+                LocalCachedMapOptions.<String, Integer>name("testUseObjectAsCacheKeyWithTransaction")
+                        .useObjectAsCacheKey(true)
+                        .storeCacheMiss(true)
+                        .syncStrategy(SyncStrategy.INVALIDATE));
+
+        try {
+            map.put("key1", 100);
+            assertThat(map.get("missing")).isNull();
+            assertThat(map.getCachedMap()).containsEntry("key1", 100).containsKey("missing");
+
+            RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults()
+                    .timeout(5, TimeUnit.SECONDS)
+                    .responseTimeout(10, TimeUnit.SECONDS));
+            RMap<String, Integer> txMap = transaction.getLocalCachedMap(map);
+            txMap.put("key1", 200);
+            txMap.put("missing", 300);
+            transaction.commit();
+
+            assertThat(map.get("key1")).isEqualTo(200);
+            assertThat(map.get("missing")).isEqualTo(300);
+        } finally {
+            map.destroy();
+        }
     }
 
     @Test

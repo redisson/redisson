@@ -17,8 +17,6 @@ package org.redisson.misc;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -28,20 +26,32 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class AsyncSemaphore {
 
-    private final ExecutorService executorService;
-    private final AtomicInteger tasksLatch = new AtomicInteger(1);
-    private final AtomicInteger stackSize = new AtomicInteger();
+    /**
+     * A waiter that a thread completes at this moment. If a callback of this waiter calls
+     * release() or acquire() on the same semaphore and thread, the call does not start the
+     * next hand-off inside the callback. The call is counted here, and tryRun() starts that
+     * hand-off after the callback returns. So the stack does not grow with the number of
+     * waiters.
+     */
+    private static final class HandOff {
+
+        private final AsyncSemaphore semaphore;
+        private final HandOff outer;
+        private int runs;
+
+        HandOff(AsyncSemaphore semaphore, HandOff outer) {
+            this.semaphore = semaphore;
+            this.outer = outer;
+        }
+    }
+
+    private static final ThreadLocal<HandOff> HAND_OFF = new ThreadLocal<>();
 
     private final AtomicInteger counter;
     private final FastRemovalQueue<CompletableFuture<Void>> listeners = new FastRemovalQueue<>();
 
     public AsyncSemaphore(int permits) {
-        this(permits, null);
-    }
-
-    public AsyncSemaphore(int permits, ExecutorService executorService) {
         counter = new AtomicInteger(permits);
-        this.executorService = executorService;
     }
 
     public int queueSize() {
@@ -57,40 +67,33 @@ public final class AsyncSemaphore {
 
     public CompletableFuture<Void> acquire() {
         CompletableFuture<Void> future = new CompletableFuture<>();
+        HandOff handOff = handOffOfCurrentThread();
+        boolean behindOthers = handOff != null && !listeners.isEmpty();
         listeners.add(future);
         future.whenComplete((r, e) -> {
             if (e != null) {
                 listeners.remove(future);
             }
         });
-        tryForkAndRun();
+        if (behindOthers) {
+            handOff.runs++;
+            return future;
+        }
+        tryRun();
         return future;
     }
 
-    private void tryForkAndRun() {
-        if (executorService != null) {
-            int val = tasksLatch.get();
-            if (stackSize.get() > 25 * val
-                    && tasksLatch.compareAndSet(val, val+1)) {
-                try {
-                    executorService.submit(() -> {
-                        tasksLatch.decrementAndGet();
-                        tryRun();
-                    });
-                    return;
-                } catch (RejectedExecutionException e) {
-                    // the executor is going away. Hand the reservation back and run inline:
-                    // otherwise the permit never reaches a waiter, and the raised latch
-                    // permanently lifts the 25 * tasksLatch threshold this guard depends on
-                    tasksLatch.decrementAndGet();
-                }
+    private HandOff handOffOfCurrentThread() {
+        for (HandOff handOff = HAND_OFF.get(); handOff != null; handOff = handOff.outer) {
+            if (handOff.semaphore == this) {
+                return handOff;
             }
         }
-
-        tryRun();
+        return null;
     }
 
     private void tryRun() {
+        int runs = 0;
         while (true) {
             if (counter.decrementAndGet() >= 0) {
                 CompletableFuture<Void> future = listeners.poll();
@@ -102,22 +105,28 @@ public final class AsyncSemaphore {
                     continue;
                 }
 
+                HandOff handOff = new HandOff(this, HAND_OFF.get());
+                HAND_OFF.set(handOff);
                 boolean complete;
-                if (executorService != null) {
-                    stackSize.incrementAndGet();
+                try {
                     complete = future.complete(null);
-                    stackSize.decrementAndGet();
-                } else {
-                    complete = future.complete(null);
+                } finally {
+                    HAND_OFF.set(handOff.outer);
                 }
-                if (complete) {
-                    return;
-                } else {
+                runs += handOff.runs;
+
+                if (!complete) {
                     counter.incrementAndGet();
                     // dead waiter already gave the permit back above; continue instead of
                     // falling through to the trailing increment, which would double-count it
                     continue;
                 }
+
+                if (runs == 0) {
+                    return;
+                }
+                runs--;
+                continue;
             }
 
             if (counter.incrementAndGet() <= 0) {
@@ -132,7 +141,15 @@ public final class AsyncSemaphore {
 
     public void release() {
         counter.incrementAndGet();
-        tryForkAndRun();
+        HandOff handOff = handOffOfCurrentThread();
+        if (handOff == null) {
+            tryRun();
+            return;
+        }
+
+        if (!listeners.isEmpty()) {
+            handOff.runs++;
+        }
     }
 
     @Override

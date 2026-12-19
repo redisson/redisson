@@ -15,6 +15,7 @@
  */
 package org.redisson.iterator;
 
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.redisson.ScanResult;
 import org.redisson.api.AsyncIterator;
 import org.redisson.api.RFuture;
@@ -51,31 +52,44 @@ public abstract class BaseAsyncIterator<V, E> implements AsyncIterator<V> {
             return result;
         }
         if (lastIt == null || !lastIt.hasNext()) {
-            iterator(client, nextItPos).whenComplete((v, e) -> {
-                if (e != null || v == null) {
-                    client = null;
-                    nextItPos = null;
-                    if (e != null) {
-                        result.completeExceptionally(e);
-                    } else {
-                        result.complete(false);
-                    }
-                } else {
-                    client = v.getRedisClient();
-                    nextItPos = v.getPos();
-                    lastIt = v.getValues().iterator();
-                    if (initValue().equals(nextItPos)) {
-                        nextItPos = null;
-                    }
-                    result.complete(lastIt.hasNext());
-                }
-            });
+            fetchNext(result);
         } else {
             result.complete(true);
         }
         return result;
     }
     
+    private void fetchNext(CompletableFuture<Boolean> result) {
+        if (result.isDone()) {
+            return;
+        }
+        iterator(client, nextItPos).whenComplete((v, e) -> {
+            if (e != null || v == null) {
+                client = null;
+                nextItPos = null;
+                if (e != null) {
+                    result.completeExceptionally(e);
+                } else {
+                    result.complete(false);
+                }
+            } else {
+                client = v.getRedisClient();
+                nextItPos = v.getPos();
+                lastIt = v.getValues().iterator();
+                if (initValue().equals(nextItPos)) {
+                    nextItPos = null;
+                }
+                boolean hasNext = lastIt.hasNext();
+                if (!hasNext && nextItPos != null) {
+                    // Queue retries to avoid recursion when empty pages complete inline.
+                    ImmediateEventExecutor.INSTANCE.execute(() -> fetchNext(result));
+                    return;
+                }
+                result.complete(hasNext);
+            }
+        });
+    }
+
     @Override
     public CompletionStage<V> next() {
         CompletableFuture<V> result = new CompletableFuture<>();

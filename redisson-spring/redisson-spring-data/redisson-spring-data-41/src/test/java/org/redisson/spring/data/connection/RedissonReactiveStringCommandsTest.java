@@ -2,6 +2,7 @@ package org.redisson.spring.data.connection;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.ReactiveRedisConnection;
+import org.springframework.data.redis.connection.ReactiveNumberCommands;
 import org.springframework.data.redis.connection.ReactiveStringCommands;
 import org.springframework.data.redis.connection.SetCondition;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
@@ -11,8 +12,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Reproduction/regression coverage for RedissonReactiveStringCommands.getEx() ignoring the
@@ -31,6 +34,57 @@ public class RedissonReactiveStringCommandsTest extends BaseConnectionTest {
         RedissonConnectionFactory factory = new RedissonConnectionFactory(redisson);
         ReactiveRedisConnection conn = factory.getReactiveConnection();
         return conn.stringCommands();
+    }
+
+    @Test
+    public void testGetSetAndSetNX() {
+        redisson.getBucket("getset", org.redisson.client.codec.StringCodec.INSTANCE).set("v1");
+
+        assertThat(StandardCharsets.UTF_8.decode(stringCommands().getSet(buf("getset"), buf("v2")).block()).toString()).isEqualTo("v1");
+        assertThat(redisson.getBucket("getset", org.redisson.client.codec.StringCodec.INSTANCE).get()).isEqualTo("v2");
+
+        assertThat(stringCommands().setNX(buf("getset"), buf("v3")).block()).isFalse();
+        assertThat(stringCommands().setNX(buf("setnx-new"), buf("v1")).block()).isTrue();
+        assertThat(redisson.getBucket("setnx-new", org.redisson.client.codec.StringCodec.INSTANCE).get()).isEqualTo("v1");
+    }
+
+    @Test
+    public void testDecrByNegativeDelta() {
+        ReactiveNumberCommands numberCommands = new RedissonConnectionFactory(redisson).getReactiveConnection().numberCommands();
+        assertThat(numberCommands.decrBy(buf("decr"), -3L).block()).isEqualTo(3L);
+        assertThat(numberCommands.decrBy(buf("decr"), 1L).block()).isEqualTo(2L);
+        assertThat(numberCommands.decrBy(buf("decr-double"), -1.5).block()).isEqualTo(1.5);
+        assertThat(numberCommands.decrBy(buf("decr-double"), 0.25).block()).isEqualTo(1.25);
+
+        ReactiveStringRedisTemplate template = new ReactiveStringRedisTemplate(new RedissonConnectionFactory(redisson));
+        assertThat(template.opsForValue().decrement("decr-template", -2L).block()).isEqualTo(2L);
+        assertThat(template.opsForValue().get("decr-template").block()).isEqualTo("2");
+    }
+
+    @Test
+    public void testMGetOfMissingKeys() {
+        connection.set("mget1".getBytes(), "v1".getBytes());
+        connection.set("mget-empty".getBytes(), new byte[0]);
+
+        assertThat(stringCommands().mGet(Arrays.asList(buf("mget1"), buf("mget-missing"), buf("mget-empty"))).block())
+                .containsExactly(buf("v1"), null, ByteBuffer.allocate(0));
+
+        ReactiveStringRedisTemplate template = new ReactiveStringRedisTemplate(new RedissonConnectionFactory(redisson));
+        assertThat(template.opsForValue().multiGet(Arrays.asList("mget1", "mget-missing", "mget-empty")).block())
+                .containsExactly("v1", null, "");
+    }
+
+    @Test
+    public void testGetSetRejectsExpirationAndCondition() {
+        ReactiveStringCommands.SetCommand expiring = ReactiveStringCommands.SetCommand.set(buf("getset-rejected"))
+                .value(buf("v1")).expiring(Expiration.seconds(10));
+        ReactiveStringCommands.SetCommand conditional = ReactiveStringCommands.SetCommand.set(buf("getset-rejected"))
+                .value(buf("v1")).withCondition(SetCondition.ifAbsent());
+
+        assertThatThrownBy(() -> stringCommands().getSet(reactor.core.publisher.Mono.just(expiring)).blockFirst())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> stringCommands().setNX(reactor.core.publisher.Mono.just(conditional)).blockFirst())
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private Long ttlMillis(String key) {

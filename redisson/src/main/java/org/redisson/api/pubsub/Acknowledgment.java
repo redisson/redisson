@@ -15,6 +15,8 @@
  */
 package org.redisson.api.pubsub;
 
+import java.util.List;
+
 /**
  * Provides message acknowledgment operations for message processing.
  *
@@ -25,17 +27,34 @@ public interface Acknowledgment extends AcknowledgmentAsync {
 
     /**
      * Acknowledges the successful processing of a message.
+     * <p>
+     * Message owner isn't checked.
      *
      * @param args acknowledgment arguments
+     * @return list of acknowledged message IDs
      */
-    void acknowledge(MessageAckArgs args);
+    List<String> acknowledge(MessageAckArgs args);
 
 
     /**
      * Explicitly marks a message as failed or rejected.
+     * <p>
+     * Message owner isn't checked.
      *
      * @param args arguments specifying the message to negatively acknowledge
+     * @return list of negatively acknowledged message IDs
      */
-    void negativeAcknowledge(MessageNegativeAckArgs args);
+    List<String> negativeAcknowledge(MessageNegativeAckArgs args);
+
+    /**
+     * Updates visibility by message ID.
+     * <p>
+     * Message owner is checked.
+     *
+     * @param args visibility arguments
+     * @return <code>true</code> if visibility has been updated.
+     *         <code>false</code> if message id doesn't belong to the owner or doesn't exist.
+     */
+    boolean updateVisibility(VisibilityArgs args);
 
 }

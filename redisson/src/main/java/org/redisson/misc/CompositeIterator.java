@@ -25,6 +25,7 @@ public class CompositeIterator<T> implements Iterator<T> {
 
     private Iterator<Iterator<T>> listIterator;
     private Iterator<T> currentIterator;
+    private Iterator<T> lastReturnedIterator;
     private int limit;
     private int counter;
 
@@ -66,16 +67,19 @@ public class CompositeIterator<T> implements Iterator<T> {
             throw new NoSuchElementException();
         }
 
+        T value = currentIterator.next();
+        lastReturnedIterator = currentIterator;
         counter++;
-        return currentIterator.next();
+        return value;
     }
 
     @Override
     public void remove() {
-        if (currentIterator == null) {
-            throw new IllegalStateException("next() has not yet been called");
+        if (lastReturnedIterator == null) {
+            throw new IllegalStateException();
         }
 
-        currentIterator.remove();
+        lastReturnedIterator.remove();
+        lastReturnedIterator = null;
     }
 }

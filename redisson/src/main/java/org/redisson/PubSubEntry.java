@@ -19,7 +19,7 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  *
- * Nikita Koksharov
+ * @author Nikita Koksharov
  *
  */
 public interface PubSubEntry<E> {

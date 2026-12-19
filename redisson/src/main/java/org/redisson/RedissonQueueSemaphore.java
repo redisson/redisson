@@ -56,6 +56,11 @@ public class RedissonQueueSemaphore extends RedissonSemaphore {
         this.value = value;
     }
 
+    @Override
+    public boolean tryAcquire(int permits) {
+        return get(tryAcquireAsync(permits));
+    }
+
     public RFuture<Boolean> tryAcquireAsync(int permits) {
         List<Object> params;
         if (values != null) {

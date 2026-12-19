@@ -6,6 +6,8 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Ports;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.resolver.AddressResolverGroup;
@@ -17,7 +19,11 @@ import nl.altindag.log.LogCaptor;
 import org.awaitility.Awaitility;
 import org.joor.Reflect;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.redisson.api.*;
 import org.redisson.api.options.PlainOptions;
 import org.redisson.api.redisnode.*;
@@ -29,6 +35,7 @@ import org.redisson.client.protocol.Decoder;
 import org.redisson.client.protocol.Encoder;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.client.protocol.RedisCommands;
+import org.redisson.client.protocol.ScoredEntry;
 import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.codec.SerializationCodec;
 import org.redisson.config.*;
@@ -38,8 +45,8 @@ import org.redisson.connection.pool.SlaveConnectionPool;
 import org.redisson.misc.RedisURI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.ComposeContainer;
 import org.testcontainers.containers.ContainerState;
-import org.testcontainers.containers.DockerComposeContainer;
 import org.testcontainers.containers.FixedHostPortGenericContainer;
 import org.testcontainers.containers.GenericContainer;
 
@@ -54,6 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 public class RedissonTest extends RedisDockerTest {
@@ -86,7 +94,80 @@ public class RedissonTest extends RedisDockerTest {
     }
 
     @Test
-    public void testVirtualThreads() {
+    public void testVirtualThreads() throws Exception {
+        RedissonClient r = createInstance();
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                String name = "test" + i;
+                futures.add(executor.submit(() -> {
+                    RBucket<String> b = r.getBucket(name);
+                    b.set(name);
+                    return b.get();
+                }));
+            }
+
+            for (int i = 0; i < futures.size(); i++) {
+                assertThat(futures.get(i).get(10, TimeUnit.SECONDS)).isEqualTo("test" + i);
+            }
+        } finally {
+            executor.shutdown();
+            r.shutdown();
+        }
+    }
+
+    // Without the check, EPOLL does not return from Redisson.create(). The timeout stops the test in this case.
+    @ParameterizedTest
+    @EnumSource(value = TransportMode.class, names = {"EPOLL", "KQUEUE"})
+    @Timeout(30)
+    public void testVirtualNettyExecutorRefused(TransportMode transportMode) {
+        Set<Thread> threads = Thread.getAllStackTraces().keySet();
+
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            Config c = createConfig();
+            c.setTransportMode(transportMode);
+            c.setNettyExecutor(executor);
+
+            IllegalStateException e = Assertions.assertThrows(IllegalStateException.class, () -> {
+                Redisson.create(c);
+            });
+            assertThat(e).hasMessageContaining("nettyExecutor with virtual threads is not supported");
+        } finally {
+            executor.shutdown();
+        }
+
+        Set<Thread> newThreads = Thread.getAllStackTraces().keySet();
+        newThreads.removeAll(threads);
+        newThreads.removeIf(t -> !t.getName().startsWith("redisson"));
+        assertThat(newThreads).isEmpty();
+    }
+
+    @Test
+    public void testNettyExecutorEpoll() {
+        Assumptions.assumeTrue(io.netty.channel.epoll.Epoll.isAvailable());
+
+        // The EPOLL transport accepts platform threads in nettyExecutor.
+        ExecutorService executor = Executors.newCachedThreadPool();
+        try {
+            Config c = createConfig();
+            c.setTransportMode(TransportMode.EPOLL);
+            c.setNettyExecutor(executor);
+
+            RedissonClient r = Redisson.create(c);
+            RBucket<String> b = r.getBucket("test");
+            b.set("1");
+            assertThat(b.get()).isEqualTo("1");
+            r.shutdown();
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    public void testVirtualNettyExecutor() {
+        // The NIO transport accepts virtual threads in nettyExecutor.
         Config c = redisson.getConfig();
         c.setNettyExecutor(Executors.newVirtualThreadPerTaskExecutor());
 
@@ -95,6 +176,74 @@ public class RedissonTest extends RedisDockerTest {
         b.set("1");
         assertThat(b.get()).isEqualTo("1");
         r.shutdown();
+    }
+
+    @Test
+    public void testSyncMethodInListener() throws Exception {
+        testSyncMethodInListener(createConfig());
+    }
+
+    @Test
+    public void testSyncMethodInListenerNettyExecutor() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        try {
+            Config c = createConfig();
+            c.setNettyExecutor(executor);
+            testSyncMethodInListener(c);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    public void testSyncMethodInListenerVirtualNettyExecutor() throws Exception {
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            Config c = createConfig();
+            c.setNettyExecutor(executor);
+            testSyncMethodInListener(c);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    public void testSyncMethodInListenerEventLoopGroup() throws Exception {
+        EventLoopGroup group = new NioEventLoopGroup();
+        try {
+            Config c = createConfig();
+            c.setEventLoopGroup(group);
+            testSyncMethodInListener(c);
+        } finally {
+            group.shutdownGracefully();
+        }
+    }
+
+    private void testSyncMethodInListener(Config config) throws Exception {
+        RedissonClient r = Redisson.create(config);
+        try {
+            RBlockingQueue<String> queue = r.getBlockingQueue("queue");
+            RBucket<String> bucket = r.getBucket("bucket");
+
+            CompletableFuture<String> result = new CompletableFuture<>();
+            // The test adds the listener before the element.
+            // Thus a Netty thread always invokes the listener, and the test thread never does.
+            queue.takeAsync().whenComplete((v, e) -> {
+                try {
+                    result.complete(bucket.get());
+                } catch (Exception ex) {
+                    result.completeExceptionally(ex);
+                }
+            });
+            queue.add("1");
+
+            assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage("Sync methods can't be invoked from async/rx/reactive listeners");
+        } finally {
+            r.shutdown();
+        }
     }
 
     @Test
@@ -1192,14 +1341,14 @@ public class RedissonTest extends RedisDockerTest {
             }
             data.redisson().shutdown();
 
-            DockerComposeContainer environment = (DockerComposeContainer) data.container();
+            ComposeContainer environment = (ComposeContainer) data.container();
             List<ContainerState> nodes = new ArrayList<>();
             for (int i = 1; i <= 6; i++) {
-                Optional<ContainerState> cc = environment.getContainerByServiceName("redis-node-" + i);
+                Optional<ContainerState> cc = environment.getContainerByServiceName("redis-node-" + i + "-1");
                 nodes.add(cc.get());
             }
 
-            Optional<ContainerState> cc2 = environment.getContainerByServiceName("redis-node-1");
+            Optional<ContainerState> cc2 = environment.getContainerByServiceName("redis-node-1-1");
             Ports.Binding[] mp = cc2.get().getContainerInfo().getNetworkSettings()
                     .getPorts().getBindings().get(new ExposedPort(cc2.get().getExposedPorts().get(0)));
 
@@ -1284,6 +1433,52 @@ public class RedissonTest extends RedisDockerTest {
         Thread.sleep(3000);
         b.set("3");
         assertThat(b.get()).isEqualTo("3");
+
+        cc.shutdown();
+        s.stop();
+    }
+
+    @Test
+    public void testBlockingCommandsWithoutLeadingKeyAfterMasterChange() throws Exception {
+        SimpleDnsServer s = new SimpleDnsServer(List.of("127.0.0.1"));
+
+        Config config = createConfig();
+        config.setAddressResolverGroupFactory(new SequentialDnsAddressResolverFactory() {
+            @Override
+            public AddressResolverGroup<InetSocketAddress> create(Class<? extends DatagramChannel> channelType, Class<? extends SocketChannel> socketChannelType, DnsServerAddressStreamProvider nameServerProvider) {
+                return super.create(channelType, socketChannelType, hostname ->
+                        DnsServerAddresses.singleton(s.getAddr()).stream());
+            }
+        });
+        config.useSingleServer()
+                .setDnsMonitoringInterval(500)
+                .setAddress("redis://masterhost:" + CONTAINER.getFirstMappedPort());
+
+        RedissonClient cc = Redisson.create(config);
+        RFuture<Map<String, List<Integer>>> elements = cc.<Integer>getBlockingQueue("test-queue")
+                .pollFirstFromAnyAsync(Duration.ofSeconds(60), 1);
+        RFuture<List<ScoredEntry<Integer>>> entries = cc.<Integer>getScoredSortedSet("test-set")
+                .pollFirstEntriesAsync(Duration.ofSeconds(60), 1);
+
+        RFuture<Integer> element = cc.<Integer>getBlockingQueue("test-queue-with-leading-key")
+                .pollAsync(60, TimeUnit.SECONDS);
+        Thread.sleep(1000);
+        assertThat(elements.isDone()).isFalse();
+        assertThat(entries.isDone()).isFalse();
+        assertThat(element.isDone()).isFalse();
+
+        s.updateRotation(List.of("127.0.0.2"));
+
+        MasterSlaveEntry entry = ((Redisson) cc).getCommandExecutor().getConnectionManager().getEntrySet().iterator().next();
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> entry.getClient().getAddr().getAddress().getHostAddress().equals("127.0.0.2"));
+
+        redisson.getBlockingQueue("test-queue").add(1);
+        redisson.getScoredSortedSet("test-set").add(1, 2);
+        assertThat(elements.get(5, TimeUnit.SECONDS)).containsExactly(Map.entry("test-queue", List.of(1)));
+        assertThat(entries.get(5, TimeUnit.SECONDS)).extracting(ScoredEntry::getValue).containsExactly(2);
+        redisson.getBlockingQueue("test-queue-with-leading-key").add(3);
+        assertThat(element.get(5, TimeUnit.SECONDS)).isEqualTo(3);
 
         cc.shutdown();
         s.stop();

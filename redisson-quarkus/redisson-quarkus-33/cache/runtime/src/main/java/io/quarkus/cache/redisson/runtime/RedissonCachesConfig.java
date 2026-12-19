@@ -31,7 +31,7 @@ import static io.quarkus.runtime.annotations.ConfigPhase.RUN_TIME;
  *
  */
 @ConfigRoot(phase = RUN_TIME)
-@ConfigMapping(prefix = "cache.redisson")
+@ConfigMapping(prefix = "quarkus.cache.redisson")
 public interface RedissonCachesConfig {
 
     /**

@@ -18,6 +18,7 @@ package org.redisson.api;
 import java.util.BitSet;
 import java.util.List;
 import org.redisson.api.bitset.BitFieldArgs;
+import org.redisson.api.bitset.BitRangeArgs;
 
 /**
  * Vector of bits that grows as needed.
@@ -98,10 +99,14 @@ public interface RBitSet extends RExpirable, RBitSetAsync {
     /**
      * Executes BITFIELD command with multiple subcommands
      * and returns result list in the same order.
-     * if ReadMode is Slave or one of the availability zone modes
-     * (AZ_AFFINITY, AZ_AFFINITY_SLAVES_AND_MASTER, AZ_AFFINITY_MASTER_SLAVE)
-     * And Args is only get commands,
-     * then BITFIELD_RO command will be executed
+     * <p>
+     * If {@code args} only reads (no SET or INCRBY) and ReadMode
+     * is anything but MASTER, {@code BITFIELD_RO} is executed instead,
+     * so a replica can serve the call. If the server lacks
+     * {@code BITFIELD_RO} (Redis before 6.0) or ACL rules deny it,
+     * the call is retried as {@code BITFIELD} on the master, and
+     * this Redisson instance uses {@code BITFIELD} for such reads
+     * from then on.
      *
      * @param args - bitfield arguments
      * @return result values
@@ -329,6 +334,31 @@ public interface RBitSet extends RExpirable, RBitSetAsync {
      * @return number of bits
      */
     long cardinality();
+
+    /**
+     * Returns the indexes of the bits set to one in a range, in ascending order,
+     * or of the bits set to zero with {@link BitRangeArgs#zeros()}.
+     * The range covers the same bits as {@code BITCOUNT} would.
+     * <p>
+     * Indexes are numbered as in {@link #get(long)}, so the result can be
+     * passed to {@link #set(long[], boolean)} as is.
+     * <p>
+     * Returns an empty array if the object doesn't exist or the range is empty.
+     * <p>
+     * Usage example:
+     * <pre>
+     *     long[] all = bitSet.getIndexes(BitRangeArgs.bytes(0, -1));
+     *     long[] page = bitSet.getIndexes(BitRangeArgs.bits(0, 999).limit(100));
+     * </pre>
+     * <p>
+     * Uses {@code BITRANGEINTARRAY} command.
+     * <p>
+     * Requires <b>Redis 8.12.0 or higher.</b>
+     *
+     * @param args range, limit and the value of the bits to return
+     * @return indexes of the matching bits
+     */
+    long[] getIndexes(BitRangeArgs args);
 
     /**
      * Set bit to zero at specified <code>bitIndex</code>

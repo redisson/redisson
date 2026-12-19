@@ -72,4 +72,25 @@ public class DecorrelatedJitterDelay implements DelayStrategy {
         previousDelay = Duration.ofMillis(newDelayMs);
         return previousDelay;
     }
+
+    /**
+     * Returns the minimum delay, the first argument of the constructor. {@link Config#toYAML()}
+     * writes it as {@code baseDelay}, the key that {@link Config#fromYAML(String)} reads for
+     * every jitter strategy, so the name differs from the field.
+     *
+     * @return the minimum delay duration
+     */
+    public Duration getBaseDelay() {
+        return minDelay;
+    }
+
+    /**
+     * Returns the maximum delay. {@link Config#toYAML()} writes it as {@code maxDelay}, the key
+     * that {@link Config#fromYAML(String)} reads.
+     *
+     * @return the maximum delay duration
+     */
+    public Duration getMaxDelay() {
+        return maxDelay;
+    }
 }

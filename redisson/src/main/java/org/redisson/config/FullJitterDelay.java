@@ -67,4 +67,24 @@ public class FullJitterDelay implements DelayStrategy {
         long jitteredDelayMs = ThreadLocalRandom.current().nextLong(0, exponentialDelayMs + 1);
         return Duration.ofMillis(jitteredDelayMs);
     }
+
+    /**
+     * Returns the base delay. {@link Config#toYAML()} writes it as {@code baseDelay}, the key that
+     * {@link Config#fromYAML(String)} reads.
+     *
+     * @return the base delay duration
+     */
+    public Duration getBaseDelay() {
+        return baseDelay;
+    }
+
+    /**
+     * Returns the maximum delay. {@link Config#toYAML()} writes it as {@code maxDelay}, the key
+     * that {@link Config#fromYAML(String)} reads.
+     *
+     * @return the maximum delay duration
+     */
+    public Duration getMaxDelay() {
+        return maxDelay;
+    }
 }

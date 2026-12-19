@@ -41,8 +41,10 @@ This table lists the commands that map directly to Redisson methods. Redisson al
 | --- | --- | --- | --- |
 | BITCOUNT | RBitSet.<br/>cardinality()<br/>cardinalityAsync() | RBitSetReactive.<br/>cardinality() | RBitSetRx.<br/>cardinality() |
 | BITFIELD | RBitSet.<br/>getByte()<br/>setByte()<br/>incrementAndGetByte()<br/><br/>getShort()<br/>setShort()<br/>incrementAndGetShort()<br/><br/>getInteger()<br/>setInteger()<br/>incrementAndGetInteger()<br/><br/>getLong()<br/>setLong()<br/>incrementAndGetLong() | RBitSetReactive.<br/>getByte()<br/>setByte()<br/>incrementAndGetByte()<br/><br/>getShort()<br/>setShort()<br/>incrementAndGetShort()<br/><br/>getInteger()<br/>setInteger()<br/>incrementAndGetInteger()<br/><br/>getLong()<br/>setLong()<br/>incrementAndGetLong() | RBitSetRx.<br/>getByte()<br/>setByte()<br/>incrementAndGetByte()<br/><br/>getShort()<br/>setShort()<br/>incrementAndGetShort()<br/><br/>getInteger()<br/>setInteger()<br/>incrementAndGetInteger()<br/><br/>getLong()<br/>setLong()<br/>incrementAndGetLong() |
+| BITFIELD_RO | RBitSet.<br/>getByte()<br/>getShort()<br/>getInteger()<br/>getLong() | RBitSetReactive.<br/>getByte()<br/>getShort()<br/>getInteger()<br/>getLong() | RBitSetRx.<br/>getByte()<br/>getShort()<br/>getInteger()<br/>getLong() |
 | BITOP | RBitSet.<br/>or()<br/>and()<br/>xor()<br/>orAsync()<br/>andAsync()<br/>xorAsync() | RBitSetReactive.<br/>or()<br/>and()<br/>xor() | RBitSetRx.<br/>or()<br/>and()<br/>xor() |
 | BITPOS | RBitSet.<br/>length()<br/>lengthAsync() | RBitSetReactive.<br/>length() | RBitSetRx.<br/>length() |
+| BITRANGEINTARRAY | RBitSet.<br/>getIndexes()<br/>getIndexesAsync() | RBitSetReactive.<br/>getIndexes() | RBitSetRx.<br/>getIndexes() |
 | GETBIT | RBitSet.<br/>get()<br/>getAsync() | RBitSetReactive.<br/>get() | RBitSetRx.<br/>get() |
 | SETBIT | RBitSet.<br/>set()<br/>clear()<br/>setAsync()<br/>clearAsync() | RBitSetReactive.<br/>set()<br/>clear() | RBitSetRx.<br/>set()<br/>clear() |
 
@@ -155,6 +157,7 @@ This table lists the commands that map directly to Redisson methods. Redisson al
 
 | Valkey or Redis command | Sync / Async API<br/><sub>Redisson.create(config)</sub> | Reactive API<br/><sub>redisson.reactive()</sub> | RxJava3 API<br/><sub>redisson.rxJava()</sub> |
 | --- | --- | --- | --- |
+| BZMOVE | RScoredSortedSet.<br/>move()<br/>moveAsync() | RScoredSortedSetReactive.<br/>move() | RScoredSortedSetRx.<br/>move() |
 | BZMPOP | RScoredSortedSet.<br/>pollLast()<br/>pollLastAsync()<br/>pollLastFromAny()<br/>pollLastEntriesFromAny() | RScoredSortedSetReactive.<br/>pollLast()<br/>pollLastFromAny()<br/>pollLastEntriesFromAny() | RScoredSortedSetRx.<br/>pollLast()<br/>pollLastFromAny()<br/>pollLastEntriesFromAny() |
 | BZPOPMAX | RScoredSortedSet.<br/>pollLast()<br/>pollLastAsync() | RScoredSortedSetReactive.<br/>pollLast() | RScoredSortedSetRx.<br/>pollLast() |
 | BZPOPMIN | RScoredSortedSet.<br/>pollFirst()<br/>pollFirstAsync() | RScoredSortedSetReactive.<br/>pollFirst() | RScoredSortedSetRx.<br/>pollFirst() |
@@ -168,6 +171,8 @@ This table lists the commands that map directly to Redisson methods. Redisson al
 | ZINTERCARD | RScoredSortedSet.<br/>countIntersection()<br/>countIntersectionAsync() | RScoredSortedSetReactive.<br/>countIntersection() | RScoredSortedSetRx.<br/>countIntersection() |
 | ZINTERSTORE | RScoredSortedSet.<br/>intersection()<br/>intersectionAsync() | RScoredSortedSetReactive.<br/>intersection() | RScoredSortedSetRx.<br/>intersection() |
 | ZLEXCOUNT | RLexSortedSet.<br/>lexCount()<br/>lexCountHead()<br/>lexCountTail()<br/>lexCountAsync()<br/>lexCountHeadAsync()<br/>lexCountTailAsync() | RLexSortedSetReactive.<br/>lexCount()<br/>lexCountHead()<br/>lexCountTail() | RLexSortedSetRx.<br/>lexCount()<br/>lexCountHead()<br/>lexCountTail() |
+| ZMOVE | RScoredSortedSet.<br/>move()<br/>moveAsync() | RScoredSortedSetReactive.<br/>move() | RScoredSortedSetRx.<br/>move() |
+| ZMOVEMEMBER | RScoredSortedSet.<br/>move()<br/>moveAsync() | RScoredSortedSetReactive.<br/>move() | RScoredSortedSetRx.<br/>move() |
 | ZMPOP | RScoredSortedSet.<br/>pollFirstEntriesFromAny()<br/>pollFirstEntriesFromAnyAsync()<br/>pollLastFromAny()<br/>pollLastFromAnyAsync()<br/>pollFirstFromAny()<br/>pollFirstFromAnyAsync() | RScoredSortedSetReactive.<br/>pollFirstEntriesFromAny()<br/>pollLastFromAny()<br/>pollFirstFromAny() | RScoredSortedSetRx.<br/>pollFirstEntriesFromAny()<br/>pollLastFromAny()<br/>pollFirstFromAny() |
 | ZMSCORE | RScoredSortedSet.<br/>getScore()<br/>getScoreAsync() | RScoredSortedSetReactive.<br/>getScore() | RScoredSortedSetRx.<br/>getScore() |
 | ZPOPMAX | RScoredSortedSet.<br/>pollLast()<br/>pollLastAsync() | RScoredSortedSetReactive.<br/>pollLast() | RScoredSortedSetRx.<br/>pollLast() |
@@ -384,6 +389,10 @@ This table lists the commands that map directly to Redisson methods. Redisson al
 
 | Valkey or Redis command | Sync / Async API<br/><sub>Redisson.create(config)</sub> | Reactive API<br/><sub>redisson.reactive()</sub> | RxJava3 API<br/><sub>redisson.rxJava()</sub> |
 | --- | --- | --- | --- |
+| BLESS CLEAR | RObject.<br/>unbless()<br/>unblessAsync()<br/><br/>RKeys.<br/>unbless()<br/>unblessAsync() | RObjectReactive.<br/>unbless()<br/><br/>RKeysReactive.<br/>unbless() | RObjectRx.<br/>unbless()<br/><br/>RKeysRx.<br/>unbless() |
+| BLESS GET | RObject.<br/>isBlessed()<br/>isBlessedAsync()<br/><br/>RKeys.<br/>isBlessed()<br/>isBlessedAsync() | RObjectReactive.<br/>isBlessed()<br/><br/>RKeysReactive.<br/>isBlessed() | RObjectRx.<br/>isBlessed()<br/><br/>RKeysRx.<br/>isBlessed() |
+| BLESS SCAN | RKeys.<br/>getBlessedKeys()<br/>getBlessedKeysAsync() | RKeysReactive.<br/>getBlessedKeys() | RKeysRx.<br/>getBlessedKeys() |
+| BLESS SET | RObject.<br/>bless()<br/>blessAsync()<br/><br/>RKeys.<br/>bless()<br/>blessAsync() | RObjectReactive.<br/>bless()<br/><br/>RKeysReactive.<br/>bless() | RObjectRx.<br/>bless()<br/><br/>RKeysRx.<br/>bless() |
 | COPY | RObject.<br/>copy()<br/>copyAsync() | RObjectReactive.<br/>copy() | RObjectRx.<br/>copy() |
 | DEL | RObject.<br/>delete()<br/>deleteAsync()<br/><br/>RKeys.<br/>delete()<br/>deleteAsync() | RObjectReactive.<br/>delete()<br/><br/>RKeysReactive.<br/>delete() | RObjectRx.<br/>delete()<br/><br/>RKeysRx.<br/>delete() |
 | DUMP | RObject.<br/>dump()<br/>dumpAsync() | RObjectReactive.<br/>dump() | RObjectRx.<br/>dump() |
