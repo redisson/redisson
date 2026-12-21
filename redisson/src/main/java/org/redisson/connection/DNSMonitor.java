@@ -149,6 +149,16 @@ public class DNSMonitor {
                             return;
                         }
 
+                        // a MOVING maintenance notification may have moved the master to this address already
+                        InetSocketAddress masterAddr = masterSlaveEntry.getClient().getAddr();
+                        if (masterAddr.getAddress().equals(newMasterAddr.getAddress())
+                                && masterAddr.getPort() == newMasterAddr.getPort()) {
+                            log.info("Master {} is already connected to {}", entry.getKey(), masterAddr);
+                            masters.put(entry.getKey(), newMasterAddr);
+                            promise.complete(null);
+                            return;
+                        }
+
                         CompletableFuture<RedisClient> changeFuture = masterSlaveEntry.changeMaster(newMasterAddr, entry.getKey());
                         changeFuture.whenComplete((r, e) -> {
                             promise.complete(null);

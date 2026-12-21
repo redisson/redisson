@@ -428,10 +428,33 @@ public final class RedisClient {
         return shutdown || bootstrap.config().group().isShuttingDown();
     }
 
+    /**
+     * Returns whether the node is under maintenance according to its maintenance notifications.
+     *
+     * @return <code>true</code> if under maintenance
+     */
     public boolean isMaintenanceInProgress() {
         return maintenanceWindow.isOpen();
     }
 
+    /**
+     * Keeps the node under maintenance for the given time, as a MOVING notification does for its grace period.
+     * A connection manager calls it for the node which a MOVING notification has moved an endpoint to:
+     * that node takes the endpoint over during the grace period, and no connection to it has received
+     * the notification.
+     *
+     * @param time time in milliseconds
+     */
+    public void extendMaintenance(long time) {
+        maintenanceWindow.openMoving(TimeUnit.MILLISECONDS.toNanos(time));
+    }
+
+    /**
+     * Handles a maintenance notification received by a connection of this client.
+     * Called in the connection's event loop.
+     *
+     * @param event maintenance notification
+     */
     public void onMaintenanceEvent(MaintenanceEvent event) {
         // a server sends notifications only on request, but if one comes unrequested, nothing follows it
         if (config.getMaintenanceNotifications() == MaintenanceNotificationsMode.OFF) {

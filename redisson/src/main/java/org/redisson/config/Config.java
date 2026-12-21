@@ -1099,6 +1099,8 @@ public class Config {
      * <p>
      * The server announces a maintenance shortly before it begins. While a node is under maintenance
      * the response timeout of commands sent to it is raised to {@link #setMaintenanceRelaxedTimeout(int)}.
+     * In single server mode Redisson moves its connections to the endpoint a MOVING notification names
+     * before the server closes the old ones.
      * <p>
      * Requires Redis Cloud or Redis Software 8.0.2 or higher, 8.0.16 or higher for databases
      * with the OSS Cluster API. Redis Open Source and Valkey don't support the notifications.
@@ -1149,7 +1151,8 @@ public class Config {
      * <p>
      * A node is under maintenance from a MIGRATING, FAILING_OVER or SMIGRATING notification
      * until this timeout has passed after the matching MIGRATED, FAILED_OVER or SMIGRATED notification,
-     * and for the grace period announced by a MOVING notification.
+     * and for the grace period announced by a MOVING notification. In single server mode the endpoint
+     * which the notification names is under maintenance for the same time.
      * <p>
      * Default value is <code>10000</code> milliseconds.
      *

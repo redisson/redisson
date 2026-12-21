@@ -1,11 +1,23 @@
 package org.redisson;
 
+import io.netty.channel.socket.DatagramChannel;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.resolver.AddressResolver;
+import io.netty.resolver.AddressResolverGroup;
+import io.netty.resolver.InetSocketAddressResolver;
+import io.netty.resolver.SimpleNameResolver;
+import io.netty.resolver.dns.DnsServerAddressStreamProvider;
+import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.Promise;
 import nl.altindag.log.LogCaptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.NodeType;
 import org.redisson.api.RBucket;
 import org.redisson.api.RFuture;
+import org.redisson.api.RTopic;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.options.PlainOptions;
 import org.redisson.api.redisnode.RedisNode;
@@ -19,6 +31,8 @@ import org.redisson.config.Config;
 import org.redisson.config.MaintenanceEndpointType;
 import org.redisson.config.MaintenanceNotificationsMode;
 import org.redisson.config.Protocol;
+import org.redisson.connection.AddressResolverGroupFactory;
+import org.redisson.connection.ConnectionListener;
 import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.MasterSlaveEntry;
 import org.redisson.misc.RedisURI;
@@ -28,18 +42,23 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,6 +76,18 @@ class RedissonMaintenanceNotificationsTest {
         for (int i = resources.size() - 1; i >= 0; i--) {
             resources.get(i).close();
         }
+    }
+
+    private FakeRedis server(Map<String, String> store) throws IOException {
+        FakeRedis server = new FakeRedis(store);
+        resources.add(server);
+        return server;
+    }
+
+    private FakeRedis server(Map<String, String> store, String bindAddress, int port) throws IOException {
+        FakeRedis server = new FakeRedis(store, InetAddress.getByName(bindAddress), port);
+        resources.add(server);
+        return server;
     }
 
     private RedissonClient redisson(Config config) {
@@ -208,8 +239,7 @@ class RedissonMaintenanceNotificationsTest {
 
     @Test
     void testRelaxedTimeout() throws Exception {
-        FakeRedis server = new FakeRedis(new ConcurrentHashMap<>());
-        resources.add(server);
+        FakeRedis server = server(new ConcurrentHashMap<>());
         server.store.put("slow", "value");
         server.getDelay = 1000;
         Config config = config(server, 4);
@@ -264,6 +294,497 @@ class RedissonMaintenanceNotificationsTest {
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isBetween(Duration.ofMillis(2200), Duration.ofMillis(3300));
     }
 
+    // a pool smaller than 10 releases a connection right after sending, a larger one after the reply
+    @ParameterizedTest
+    @ValueSource(ints = {4, 12})
+    void testMovingHandoff(int poolSize) throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store);
+        FakeRedis newNode = server(store);
+        List<String> connectionEvents = new CopyOnWriteArrayList<>();
+        Config config = config(oldNode, poolSize);
+        config.useSingleServer().setTimeout(1000);
+        config.setConnectionListener(new ConnectionListener() {
+            @Override
+            public void onConnect(InetSocketAddress addr) {
+                connectionEvents.add("connect " + addr.getPort());
+            }
+
+            @Override
+            public void onDisconnect(InetSocketAddress addr) {
+                connectionEvents.add("disconnect " + addr.getPort());
+            }
+        });
+        RedissonClient redisson = redisson(config);
+        RedisClient oldMaster = master(redisson);
+        int eventsBefore = connectionEvents.size();
+
+        RBucket<String> slow = redisson.getBucket("slow", StringCodec.INSTANCE);
+        slow.set("slow value");
+        List<String> messages = new CopyOnWriteArrayList<>();
+        RTopic topic = redisson.getTopic("news", StringCodec.INSTANCE);
+        topic.addListener(String.class, (channel, msg) -> messages.add(msg));
+        RTopic otherTopic = redisson.getTopic("sport", StringCodec.INSTANCE);
+        otherTopic.addListener(String.class, (channel, msg) -> messages.add(msg));
+
+        oldNode.getDelay = 1500;
+        RFuture<String> inFlight = slow.getAsync();
+        Thread.sleep(200);
+        long movedAt = System.nanoTime();
+        oldNode.push("MOVING", 1L, 5L, "127.0.0.1:" + newNode.port());
+
+        // answered by the old node: neither failed nor timed out, the MOVING window relaxed its timeout
+        assertThat(inFlight.get(5, TimeUnit.SECONDS)).isEqualTo("slow value");
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson).getAddr().getPort() == newNode.port());
+        // the new endpoint takes over during the grace period, its timeouts are relaxed too
+        await().atMost(Duration.ofMillis(500)).until(() -> master(redisson).isMaintenanceInProgress());
+        // every connection received a copy of the notification, the master moved once:
+        // one pool of connectionMinimumIdleSize connections
+        Thread.sleep(500);
+        assertThat(newNode.connections.stream().filter(c -> c.received.contains(MAINT_NOTIFICATIONS_ON)).count())
+                .isEqualTo(2);
+
+        redisson.getBucket("key", StringCodec.INSTANCE).set("value");
+        assertThat(newNode.commands).contains(Arrays.asList("SET", "key", "value"));
+
+        topic.publish("hello");
+        otherTopic.publish("score");
+        await().atMost(Duration.ofSeconds(5)).until(() -> messages.contains("hello") && messages.contains("score"));
+
+        // the old node serves its connections for the grace period of 5 s, then they are closed
+        assertThat(oldNode.connections).filteredOn(c -> c.maintenance).allMatch(c -> !c.closed);
+        await().atMost(Duration.ofSeconds(6)).until(() -> oldNode.openConnections().isEmpty());
+        assertThat(Duration.ofNanos(System.nanoTime() - movedAt)).isGreaterThanOrEqualTo(Duration.ofMillis(4900));
+        await().atMost(Duration.ofSeconds(2)).until(oldMaster::isShutdown);
+
+        assertThat(newNode.connections).allMatch(c -> !c.closed);
+        assertThat(oldNode.connections.stream().filter(c -> c.maintenance).count()).isGreaterThan(1);
+        // reported like any other change of the master
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> connectionEvents.contains("disconnect " + oldNode.port()));
+        assertThat(connectionEvents.subList(eventsBefore, connectionEvents.size())).contains("connect " + newNode.port());
+    }
+
+    @Test
+    void testMovingWithoutGracePeriod() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store);
+        FakeRedis newNode = server(store);
+        newNode.blpopValue = "item";
+        RedissonClient redisson = redisson(config(oldNode, 4));
+        RFuture<String> take = redisson.<String>getBlockingQueue("queue", StringCodec.INSTANCE).takeAsync();
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.count("BLPOP") == 1);
+
+        // the old node is taken down at once, as a master that is removed
+        oldNode.push("MOVING", 1L, 0L, "127.0.0.1:" + newNode.port());
+
+        assertThat(take.get(5, TimeUnit.SECONDS)).isEqualTo("item");
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.openConnections().isEmpty());
+        redisson.getBucket("key", StringCodec.INSTANCE).set("value");
+        assertThat(newNode.commands).contains(Arrays.asList("SET", "key", "value"));
+    }
+
+    @Test
+    void testDnsChangeAfterMoving() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store, "127.0.0.1", 0);
+        // the same port on another loopback address, as a DNS change keeps the port
+        FakeRedis newNode = server(store, "127.0.0.2", oldNode.port());
+        FakeDns dns = new FakeDns();
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 1}));
+        Config config = config(oldNode, 4);
+        config.setAddressResolverGroupFactory(dns);
+        config.useSingleServer()
+                .setAddress("redis://redis.test:" + oldNode.port())
+                .setDnsMonitoringInterval(100);
+        RedissonClient redisson = redisson(config);
+
+        oldNode.push("MOVING", 1L, 5L, "127.0.0.2:" + newNode.port());
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> master(redisson).getAddr().getAddress().getHostAddress().equals("127.0.0.2"));
+        RedisClient moved = master(redisson);
+        List<FakeRedis.Conn> movedConnections = new ArrayList<>(newNode.openConnections());
+
+        // the DNS record follows the move: the master is there already, its connections stay
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 2}));
+        Thread.sleep(1000);
+
+        assertThat(master(redisson)).isSameAs(moved);
+        assertThat(movedConnections).isNotEmpty().allMatch(c -> !c.closed);
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void testDnsChangeAndMovingAtOnce(boolean movingFirst) throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store, "127.0.0.1", 0);
+        FakeRedis newNode = server(store, "127.0.0.2", oldNode.port());
+        // long enough for the second change of the master to come while the first one connects
+        newNode.helloDelay = 600;
+        FakeDns dns = new FakeDns();
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 1}));
+        Config config = config(oldNode, 4);
+        config.setAddressResolverGroupFactory(dns);
+        config.useSingleServer()
+                .setAddress("redis://redis.test:" + oldNode.port())
+                .setTimeout(2000)
+                .setDnsMonitoringInterval(100);
+        RedissonClient redisson = redisson(config);
+
+        if (movingFirst) {
+            oldNode.push("MOVING", 1L, 5L, "127.0.0.2:" + newNode.port());
+            await().atMost(Duration.ofSeconds(5)).until(() -> !newNode.connections.isEmpty());
+            dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 2}));
+        } else {
+            dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 2}));
+            await().atMost(Duration.ofSeconds(5)).until(() -> !newNode.connections.isEmpty());
+            oldNode.push("MOVING", 1L, 5L, "127.0.0.2:" + newNode.port());
+        }
+
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> master(redisson).getAddr().getAddress().getHostAddress().equals("127.0.0.2"));
+        // the DNS monitor checks a few times more
+        Thread.sleep(1000);
+        // one new master, with two connections and the pub/sub one: no second one is left behind
+        assertThat(newNode.connections).hasSize(3).allMatch(c -> !c.closed);
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+    }
+
+    @Test
+    void testDnsChangeWhileHandoffFails() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store, "127.0.0.1", 0);
+        FakeRedis newNode = server(store, "127.0.0.2", oldNode.port());
+        // the announced endpoint takes the connections and drops them later, after the DNS record has changed
+        FakeRedis failingNode = server(store, "127.0.0.3", oldNode.port());
+        failingNode.helloDelay = 600;
+        failingNode.helloFails = true;
+        FakeDns dns = new FakeDns();
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 1}));
+        Config config = config(oldNode, 4);
+        config.setAddressResolverGroupFactory(dns);
+        config.useSingleServer()
+                .setAddress("redis://redis.test:" + oldNode.port())
+                .setTimeout(2000)
+                .setDnsMonitoringInterval(100);
+        RedissonClient redisson = redisson(config);
+
+        oldNode.push("MOVING", 1L, 5L, "127.0.0.3:" + failingNode.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> !failingNode.connections.isEmpty());
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 2}));
+
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> master(redisson).getAddr().getAddress().getHostAddress().equals("127.0.0.2"));
+        // longer than the handoff takes to fail: it must not put the old master back
+        Thread.sleep(1000);
+        RedisClient master = master(redisson);
+        assertThat(master.getAddr().getAddress().getHostAddress()).isEqualTo("127.0.0.2");
+        assertThat(master.isShutdown()).isFalse();
+        assertThat(newNode.connections).hasSize(3).allMatch(c -> !c.closed);
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+    }
+
+    @Test
+    void testMovingWithoutEndpoint() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store, "127.0.0.1", 0);
+        FakeRedis newNode = server(store, "127.0.0.2", oldNode.port());
+        FakeDns dns = new FakeDns();
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 1}));
+        Config config = config(oldNode, 4);
+        config.setAddressResolverGroupFactory(dns);
+        config.useSingleServer()
+                .setAddress("redis://redis.test:" + oldNode.port())
+                // so that only the handoff follows the DNS change
+                .setDnsMonitoringInterval(-1);
+        RedissonClient redisson = redisson(config);
+        List<FakeRedis.Conn> oldConnections = new ArrayList<>(oldNode.openConnections());
+
+        // none endpoint type: the configured address is resolved again after half of the grace period
+        long movedAt = System.nanoTime();
+        oldNode.push("MOVING", 1L, 2L, null);
+        dns.records.put("redis.test", InetAddress.getByAddress("redis.test", new byte[] {127, 0, 0, 2}));
+
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> master(redisson).getAddr().getAddress().getHostAddress().equals("127.0.0.2"));
+        assertThat(Duration.ofNanos(System.nanoTime() - movedAt)).isGreaterThanOrEqualTo(Duration.ofMillis(900));
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldConnections.stream().allMatch(c -> c.closed));
+
+        redisson.getBucket("key", StringCodec.INSTANCE).set("value");
+        assertThat(newNode.commands).contains(Arrays.asList("SET", "key", "value"));
+    }
+
+    @Test
+    void testMovingWithoutEndpointToSameAddress() throws Exception {
+        FakeRedis server = server(new ConcurrentHashMap<>());
+        List<String> connectionEvents = new CopyOnWriteArrayList<>();
+        Config config = config(server, 4);
+        config.setConnectionListener(new ConnectionListener() {
+            @Override
+            public void onConnect(InetSocketAddress addr) {
+                connectionEvents.add("connect");
+            }
+
+            @Override
+            public void onDisconnect(InetSocketAddress addr) {
+                connectionEvents.add("disconnect");
+            }
+        });
+        RedissonClient redisson = redisson(config);
+        RedisClient master = master(redisson);
+        List<FakeRedis.Conn> connections = new ArrayList<>(server.openConnections());
+        int eventsBefore = connectionEvents.size();
+
+        // None endpoint type with an address that stays, like the one of a load balancer: after half of the grace
+        // period the connections are made again, and reach the node which the address leads to by then
+        long movedAt = System.nanoTime();
+        server.push("MOVING", 1L, 2L, null);
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson) != master);
+        assertThat(Duration.ofNanos(System.nanoTime() - movedAt)).isGreaterThanOrEqualTo(Duration.ofMillis(900));
+        RedisClient moved = master(redisson);
+        assertThat(moved.getAddr()).isEqualTo(master.getAddr());
+        // the new connections haven't received the notification: the rest of the grace period is theirs too
+        await().atMost(Duration.ofMillis(500)).until(moved::isMaintenanceInProgress);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> connections.stream().allMatch(c -> c.closed));
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+
+        // a node that is still moving may send the notification to the new connections as well, with the time
+        // that is left: it's the move followed already, not another one
+        server.push("MOVING", 1L, 1L, null);
+        Thread.sleep(1300);
+        assertThat(master(redisson)).isSameAs(moved);
+        assertThat(moved.isMaintenanceInProgress()).isFalse();
+        assertThat(server.openConnections()).isNotEmpty().allMatch(c -> !connections.contains(c));
+
+        // the address never was without connections: closing the old ones isn't a disconnect of it
+        assertThat(connectionEvents.subList(eventsBefore, connectionEvents.size())).isEmpty();
+
+        // another sequence number is another move, also to the same endpoint
+        server.push("MOVING", 2L, 2L, null);
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson) != moved);
+
+        // the same sequence number with another endpoint is another move
+        FakeRedis other = server(new ConcurrentHashMap<>());
+        server.push("MOVING", 2L, 2L, "127.0.0.1:" + other.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson).getAddr().getPort() == other.port());
+    }
+
+    @Test
+    void testMovingBackBeforeOldNodeHasRetired() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis first = server(store);
+        FakeRedis second = server(store);
+        List<String> connectionEvents = new CopyOnWriteArrayList<>();
+        Config config = config(first, 4);
+        config.setConnectionListener(new ConnectionListener() {
+            @Override
+            public void onConnect(InetSocketAddress addr) {
+                connectionEvents.add("connect " + addr.getPort());
+            }
+
+            @Override
+            public void onDisconnect(InetSocketAddress addr) {
+                connectionEvents.add("disconnect " + addr.getPort());
+            }
+        });
+        RedissonClient redisson = redisson(config);
+        // keeps a connection to the first node until the grace period of the first move ends
+        RFuture<String> take = redisson.<String>getBlockingQueue("queue", StringCodec.INSTANCE).takeAsync();
+        await().atMost(Duration.ofSeconds(5)).until(() -> first.count("BLPOP", "queue") == 1);
+        List<FakeRedis.Conn> connections = new ArrayList<>(first.openConnections());
+
+        first.push("MOVING", 1L, 3L, "127.0.0.1:" + second.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson).getAddr().getPort() == second.port());
+        second.push("MOVING", 2L, 1L, "127.0.0.1:" + first.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson).getAddr().getPort() == first.port());
+        first.blpopValue = "item";
+
+        // the blocking command moves to the master, which is at the address of the node it leaves
+        assertThat(take.get(6, TimeUnit.SECONDS)).isEqualTo("item");
+        await().atMost(Duration.ofSeconds(5)).until(() -> connections.stream().allMatch(c -> c.closed));
+        Thread.sleep(300);
+        // that connection has closed while the master is connected to the address: it's no disconnect of it
+        List<String> ofFirst = connectionEvents.stream()
+                .filter(e -> e.endsWith(" " + first.port()))
+                .collect(Collectors.toList());
+        assertThat(ofFirst.get(ofFirst.size() - 1)).isEqualTo("connect " + first.port());
+        assertThat(connectionEvents).contains("disconnect " + second.port());
+    }
+
+    @Test
+    void testBlockingCommandIsAnsweredByOldNode() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store);
+        FakeRedis newNode = server(store);
+        oldNode.blpopValue = "item";
+        oldNode.blpopDelay = 1500;
+        RedissonClient redisson = redisson(config(oldNode, 4));
+        RFuture<String> take = redisson.<String>getBlockingQueue("queue", StringCodec.INSTANCE).takeAsync();
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.count("BLPOP") == 1);
+
+        oldNode.push("MOVING", 1L, 3L, "127.0.0.1:" + newNode.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> master(redisson).getAddr().getPort() == newNode.port());
+
+        // not sent again: the old node serves during the grace period and gives it the element
+        assertThat(take.get(2500, TimeUnit.MILLISECONDS)).isEqualTo("item");
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.openConnections().isEmpty());
+        assertThat(newNode.count("BLPOP")).isZero();
+    }
+
+    @Test
+    void testBlockingCommandStillWaitingMovesWhenGracePeriodEnds() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store);
+        FakeRedis newNode = server(store);
+        newNode.blpopValue = "item";
+        RedissonClient redisson = redisson(config(oldNode, 4));
+        // the old node never answers it
+        RFuture<String> take = redisson.<String>getBlockingQueue("queue", StringCodec.INSTANCE).takeAsync();
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.count("BLPOP") == 1);
+
+        long movedAt = System.nanoTime();
+        oldNode.push("MOVING", 1L, 2L, "127.0.0.1:" + newNode.port());
+
+        assertThat(take.get(5, TimeUnit.SECONDS)).isEqualTo("item");
+        assertThat(Duration.ofNanos(System.nanoTime() - movedAt))
+                .isBetween(Duration.ofMillis(1900), Duration.ofMillis(3500));
+        assertThat(newNode.count("BLPOP", "queue")).isEqualTo(1);
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.openConnections().isEmpty());
+    }
+
+    @Test
+    void testMovingToEndpointThatComesLate() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store);
+        FakeRedis newNode = server(store);
+        // takes the connections and closes them
+        newNode.helloFails = true;
+        RedissonClient redisson = redisson(config(oldNode, 4));
+        RedisClient master = master(redisson);
+
+        oldNode.push("MOVING", 1L, 6L, "127.0.0.1:" + newNode.port());
+        // a first attempt and another one have failed by now
+        Thread.sleep(1500);
+        assertThat(master(redisson)).isSameAs(master);
+        assertThat(newNode.connections).isNotEmpty();
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+
+        newNode.helloFails = false;
+        // the next attempt comes within a second
+        await().atMost(Duration.ofSeconds(3)).until(() -> master(redisson).getAddr().getPort() == newNode.port());
+        assertThat(bucket.get()).isEqualTo("value");
+        // the new master keeps the relaxed timeout for what is left of the grace period
+        await().atMost(Duration.ofMillis(500)).until(() -> master(redisson).isMaintenanceInProgress());
+        // the old node retires at the end of the grace period the notification gave, not a later one
+        await().atMost(Duration.ofSeconds(5)).until(() -> oldNode.openConnections().isEmpty());
+    }
+
+    @Test
+    void testLaterMovingEndsAttemptsOfEarlierOne() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis oldNode = server(store);
+        FakeRedis firstTarget = server(store);
+        FakeRedis secondTarget = server(store);
+        firstTarget.helloFails = true;
+        secondTarget.helloFails = true;
+        RedissonClient redisson = redisson(config(oldNode, 4));
+        RedisClient master = master(redisson);
+
+        oldNode.push("MOVING", 1L, 10L, "127.0.0.1:" + firstTarget.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> !firstTarget.connections.isEmpty());
+        oldNode.push("MOVING", 2L, 10L, "127.0.0.1:" + secondTarget.port());
+        await().atMost(Duration.ofSeconds(5)).until(() -> !secondTarget.connections.isEmpty());
+
+        // the first endpoint would take the connections now, but the move to it is out of date
+        firstTarget.helloFails = false;
+        Thread.sleep(2500);
+        assertThat(master(redisson)).isSameAs(master);
+
+        secondTarget.helloFails = false;
+        await().atMost(Duration.ofSeconds(3)).until(() -> master(redisson).getAddr().getPort() == secondTarget.port());
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+    }
+
+    @Test
+    void testMovingToUnreachableEndpoint() throws Exception {
+        Map<String, String> store = new ConcurrentHashMap<>();
+        FakeRedis server = server(store);
+        FakeRedis target = server(store);
+        // takes the connections and closes them
+        target.helloFails = true;
+        RedissonClient redisson = redisson(config(server, 4));
+        RedisClient master = master(redisson);
+
+        server.push("MOVING", 1L, 2L, "127.0.0.1:" + target.port());
+        // the attempts end with the grace period
+        Thread.sleep(3000);
+        int attempts = target.connections.size();
+        assertThat(attempts).isPositive();
+        Thread.sleep(2500);
+        assertThat(target.connections).hasSize(attempts);
+
+        // the master stays, and so do its connections
+        assertThat(master(redisson)).isSameAs(master);
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+        assertThat(server.connections).filteredOn(c -> c.maintenance).allMatch(c -> !c.closed);
+    }
+
+    /**
+     * Resolves host names from a map that a test changes.
+     */
+    static final class FakeDns implements AddressResolverGroupFactory {
+
+        final Map<String, InetAddress> records = new ConcurrentHashMap<>();
+
+        @Override
+        public AddressResolverGroup<InetSocketAddress> create(Class<? extends DatagramChannel> channelType,
+                                                              Class<? extends SocketChannel> socketChannelType,
+                                                              DnsServerAddressStreamProvider nameServerProvider) {
+            return new AddressResolverGroup<InetSocketAddress>() {
+                @Override
+                protected AddressResolver<InetSocketAddress> newResolver(EventExecutor executor) {
+                    return new InetSocketAddressResolver(executor, new SimpleNameResolver<InetAddress>(executor) {
+                        @Override
+                        protected void doResolve(String host, Promise<InetAddress> promise) {
+                            InetAddress address = records.get(host);
+                            if (address == null) {
+                                promise.setFailure(new UnknownHostException(host));
+                            } else {
+                                promise.setSuccess(address);
+                            }
+                        }
+
+                        @Override
+                        protected void doResolveAll(String host, Promise<List<InetAddress>> promise) {
+                            InetAddress address = records.get(host);
+                            if (address == null) {
+                                promise.setFailure(new UnknownHostException(host));
+                            } else {
+                                promise.setSuccess(Collections.singletonList(address));
+                            }
+                        }
+                    });
+                }
+            };
+        }
+    }
+
     /**
      * Minimal RESP3 server: what Redisson sends while connecting, a few data commands, pub/sub,
      * and push messages written between replies.
@@ -276,10 +797,20 @@ class RedissonMaintenanceNotificationsTest {
         final List<List<String>> commands = new CopyOnWriteArrayList<>();
         // delay in milliseconds of GET replies for keys starting with "slow"
         volatile long getDelay;
+        // BLPOP is answered with this value after the delay in milliseconds, or not at all while it's null
+        volatile String blpopValue;
+        volatile long blpopDelay;
+        // HELLO is answered after the delay in milliseconds, or the connection is closed then
+        volatile long helloDelay;
+        volatile boolean helloFails;
 
         FakeRedis(Map<String, String> store) throws IOException {
+            this(store, InetAddress.getLoopbackAddress(), 0);
+        }
+
+        FakeRedis(Map<String, String> store, InetAddress bindAddress, int port) throws IOException {
             this.store = store;
-            this.serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            this.serverSocket = new ServerSocket(port, 50, bindAddress);
             Thread acceptor = new Thread(this::accept, "fake-redis-" + port());
             acceptor.setDaemon(true);
             acceptor.start();
@@ -291,6 +822,16 @@ class RedissonMaintenanceNotificationsTest {
 
         String address() {
             return "redis://127.0.0.1:" + port();
+        }
+
+        List<Conn> openConnections() {
+            return connections.stream().filter(c -> !c.closed).collect(Collectors.toList());
+        }
+
+        long count(String... command) {
+            return commands.stream()
+                    .filter(c -> c.size() >= command.length && c.subList(0, command.length).equals(Arrays.asList(command)))
+                    .count();
         }
 
         /**
@@ -358,6 +899,8 @@ class RedissonMaintenanceNotificationsTest {
         final class Conn {
 
             final Socket socket;
+            final List<List<String>> received = new CopyOnWriteArrayList<>();
+            final Set<String> channels = ConcurrentHashMap.newKeySet();
             volatile boolean maintenance;
             volatile boolean closed;
 
@@ -373,6 +916,7 @@ class RedissonMaintenanceNotificationsTest {
                         if (command == null) {
                             return;
                         }
+                        received.add(command);
                         commands.add(command);
                         handle(command);
                     }
@@ -387,6 +931,11 @@ class RedissonMaintenanceNotificationsTest {
                 String name = command.get(0).toUpperCase(Locale.ENGLISH);
                 switch (name) {
                     case "HELLO":
+                        Thread.sleep(helloDelay);
+                        if (helloFails) {
+                            close();
+                            return;
+                        }
                         write("%3\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$5\r\n7.4.0\r\n$5\r\nproto\r\n:3\r\n");
                         break;
                     case "PING":
@@ -415,8 +964,40 @@ class RedissonMaintenanceNotificationsTest {
                             write(bulk(value));
                         }
                         break;
+                    case "SUBSCRIBE":
+                        for (String channel : command.subList(1, command.size())) {
+                            channels.add(channel);
+                            write(encode('>', Arrays.asList("subscribe", channel, (long) channels.size())));
+                        }
+                        break;
+                    case "PUBLISH":
+                        long receivers = 0;
+                        byte[] message = encode('>', Arrays.asList("message", command.get(1), command.get(2)));
+                        for (Conn conn : connections) {
+                            if (!conn.closed && conn.channels.contains(command.get(1))) {
+                                conn.write(message);
+                                receivers++;
+                            }
+                        }
+                        write(":" + receivers + "\r\n");
+                        break;
                     case "BLPOP":
-                        // never answered
+                        String item = blpopValue;
+                        if (item != null) {
+                            Thread.sleep(blpopDelay);
+                            write(encode('*', Arrays.asList(command.get(1), item)));
+                        }
+                        break;
+                    case "EVAL":
+                    case "EVALSHA":
+                        write("_\r\n");
+                        break;
+                    case "PUBSUB":
+                        if ("NUMPAT".equalsIgnoreCase(command.get(1))) {
+                            write(":0\r\n");
+                        } else {
+                            write("-ERR unknown subcommand\r\n");
+                        }
                         break;
                     default:
                         write("+OK\r\n");

@@ -54,7 +54,8 @@ public enum MaintenanceEndpointType {
     EXTERNAL_FQDN("external-fqdn"),
 
     /**
-     * No endpoint. For an endpoint whose address stays the same during a move, like one behind
+     * No endpoint. Redisson connects to the configured address again after half of the grace period
+     * of the move. For an endpoint whose address stays the same during a move, like one behind
      * a load balancer.
      */
     NONE("none");

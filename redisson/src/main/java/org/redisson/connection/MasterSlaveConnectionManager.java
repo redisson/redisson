@@ -534,6 +534,12 @@ public class MasterSlaveConnectionManager implements ConnectionManager {
                 .setCredentialsResolver(serviceCfg.getCredentialsResolver())
                 .setMaintenanceEndpointType(serviceCfg.getMaintenanceEndpointType())
                 .setMaintenanceRelaxedTimeout(serviceCfg.getMaintenanceRelaxedTimeout())
+                .setMaintenanceListener((client, event) -> {
+                    // during a lazy connect getEntry() would park the executor thread on the connect latch
+                    if (isInitialized()) {
+                        onMaintenanceEvent(client, event);
+                    }
+                })
                 .setConnectedListener(addr -> {
                     if (!serviceManager.isShuttingDown()) {
                         NodeType nt = getNodeType(type, addr);
@@ -595,6 +601,9 @@ public class MasterSlaveConnectionManager implements ConnectionManager {
         }
         
         return redisConfig;
+    }
+
+    protected void onMaintenanceEvent(RedisClient client, MaintenanceEvent event) {
     }
 
     private NodeType getNodeType(NodeType type, InetSocketAddress address) {

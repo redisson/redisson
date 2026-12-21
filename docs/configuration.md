@@ -206,7 +206,7 @@ Defines whether Redisson asks the server for maintenance notifications, the smar
 
 Default value: `AUTO`
 
-Defines the endpoint format the server uses in MOVING notifications. Available values: `AUTO`, `INTERNAL_IP`, `INTERNAL_FQDN`, `EXTERNAL_IP`, `EXTERNAL_FQDN`, `NONE`. `AUTO` selects an internal endpoint for a private or loopback server address and an external one otherwise, a fully qualified domain name for TLS connections and an IP address otherwise. With `NONE` the server names no endpoint, which suits an address that stays the same during a move, like the one of a load balancer.
+Defines the endpoint format the server uses in MOVING notifications. Available values: `AUTO`, `INTERNAL_IP`, `INTERNAL_FQDN`, `EXTERNAL_IP`, `EXTERNAL_FQDN`, `NONE`. `AUTO` selects an internal endpoint for a private or loopback server address and an external one otherwise, a fully qualified domain name for TLS connections and an IP address otherwise. With `NONE` the server names no endpoint and Redisson connects to the configured address again, which suits an address that stays the same during a move, like the one of a load balancer.
 
 **maintenanceRelaxedTimeout**
 
