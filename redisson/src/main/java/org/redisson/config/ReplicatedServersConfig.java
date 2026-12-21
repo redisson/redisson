@@ -54,6 +54,7 @@ public class ReplicatedServersConfig extends BaseMasterSlaveServersConfig<Replic
         super(config);
         setNodeAddresses(config.getNodeAddresses());
         setScanInterval(config.getScanInterval());
+        setNatMapper(config.getNatMapper());
         setDatabase(config.getDatabase());
         setMonitorIPChanges(config.isMonitorIPChanges());
     }
