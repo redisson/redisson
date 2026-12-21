@@ -348,7 +348,7 @@ public class RedissonBlockingDeque<V> extends RedissonDeque<V> implements RBlock
         DequeMoveParams pp = (DequeMoveParams) args;
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BLMOVE, getRawName(),
                                                 pp.getDestName(), pp.getSourceDirection(), pp.getDestDirection(),
-                                                toSeconds(timeout.getSeconds(), TimeUnit.SECONDS));
+                                                toTimeoutSeconds(timeout));
     }
 
     @Override
