@@ -275,6 +275,29 @@ public class ClientConnectionsEntry {
         reattachPubSub();
     }
 
+    /**
+     * Closes the connections of a node that is being replaced without failing the commands sent to them.
+     * Pub/sub subscriptions move to the new node at once. The other connections stay open for the grace
+     * period, so a command that is waiting for its reply gets it, a blocking command included. When the grace
+     * period ends, the node is taken down as a removed master is, which sends the blocking commands still
+     * waiting to the new node, and the client shuts down.
+     *
+     * @param gracePeriod time in milliseconds the node keeps serving the connections
+     * @return future completed when the client has been shut down
+     */
+    public CompletableFuture<Void> retireAsync(long gracePeriod) {
+        reattachPubSub();
+
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        connectionManager.getServiceManager().newTimeout(t -> {
+            if (!connectionManager.getServiceManager().isShuttingDown()) {
+                nodeDown();
+            }
+            shutdownAsync().whenComplete((r, e) -> result.complete(null));
+        }, gracePeriod, TimeUnit.MILLISECONDS);
+        return result;
+    }
+
     protected final void nodeDown(ConnectionsHolder<RedisConnection> connectionsHolder) {
         connectionsHolder.getFreeConnectionsCounter().removeListeners();
 
@@ -347,7 +370,13 @@ public class ClientConnectionsEntry {
             }
         }
         if (key == null) {
-            Object k = commandData.getParams()[0];
+            int index = 0;
+            String name = commandData.getCommand().getName();
+            if (RedisCommands.BLMPOP.getName().equals(name)
+                    || RedisCommands.BZMPOP.getName().equals(name)) {
+                index = 2;
+            }
+            Object k = commandData.getParams()[index];
             if (k instanceof byte[]) {
                 key = new String((byte[]) k, StandardCharsets.UTF_8);
             } else {

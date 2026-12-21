@@ -18,6 +18,7 @@ package org.redisson.connection;
 import org.redisson.api.NodeType;
 import org.redisson.api.RFuture;
 import org.redisson.client.RedisClient;
+import org.redisson.client.RedisClientConfig;
 import org.redisson.client.RedisConnection;
 import org.redisson.client.RedisConnectionException;
 import org.redisson.client.RedisPubSubConnection;
@@ -44,7 +45,9 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  *
@@ -57,7 +60,7 @@ public class MasterSlaveEntry {
 
     volatile ClientConnectionsEntry masterEntry;
 
-    MasterSlaveEntry replacedBy;
+    volatile MasterSlaveEntry replacedBy;
 
     int references;
     
@@ -73,6 +76,11 @@ public class MasterSlaveEntry {
     final SlaveConnectionPool slaveConnectionPool;
 
     final Map<RedisClient, ClientConnectionsEntry> client2Entry = new ConcurrentHashMap<>();
+
+    // old masters of handoffMaster() whose connections still serve commands
+    final Map<RedisClient, ClientConnectionsEntry> retiredEntries = new ConcurrentHashMap<>();
+
+    final AtomicBoolean masterChange = new AtomicBoolean();
 
     final AtomicBoolean active = new AtomicBoolean(true);
 
@@ -506,18 +514,89 @@ public class MasterSlaveEntry {
     public CompletableFuture<RedisClient> changeMaster(RedisURI address) {
         ClientConnectionsEntry oldMaster = masterEntry;
         CompletableFuture<RedisClient> future = setupMasterEntry(address);
-        return changeMaster(address, oldMaster, future);
+        return changeMaster(address, oldMaster, future, this::removeMaster);
     }
     
     public CompletableFuture<RedisClient> changeMaster(InetSocketAddress address, RedisURI uri) {
-        ClientConnectionsEntry oldMaster = masterEntry;
-        CompletableFuture<RedisClient> future = setupMasterEntry(address, uri);
-        return changeMaster(uri, oldMaster, future);
+        return changeMasterAlone(() -> {
+            ClientConnectionsEntry oldMaster = masterEntry;
+            CompletableFuture<RedisClient> future = setupMasterEntry(address, uri);
+            return changeMaster(uri, oldMaster, future, this::removeMaster);
+        });
     }
 
+    /**
+     * Runs a master change unless another one is in progress. The DNS monitor and a MOVING maintenance
+     * notification may change the master of a single server at the same time, and each change takes the master
+     * it found at its start for the one to replace. If both succeed, one of the new masters is left behind
+     * with its connections. If one fails after the other is done, it puts the old master back in place of the new.
+     *
+     * @param change starts the change
+     * @return client of the new master, or a failure if another change is in progress
+     */
+    private CompletableFuture<RedisClient> changeMasterAlone(Supplier<CompletableFuture<RedisClient>> change) {
+        if (!masterChange.compareAndSet(false, true)) {
+            CompletableFuture<RedisClient> result = new CompletableFuture<>();
+            result.completeExceptionally(new IllegalStateException(
+                    "Master " + masterEntry.getClient().getAddr() + " is being changed already"));
+            return result;
+        }
+
+        return change.get()
+                .whenComplete((r, e) -> masterChange.set(false));
+    }
+
+    /**
+     * Changes the master as announced by a MOVING maintenance notification. Unlike
+     * {@link #changeMaster(InetSocketAddress, RedisURI)} the commands already sent to the old master
+     * aren't failed: its connections stay open until the grace period ends. Pub/sub subscriptions move
+     * to the new master at once, the blocking commands still waiting when the grace period ends.
+     *
+     * @param address address of the new master
+     * @param uri URI of the new master, its host is used for TLS
+     * @param gracePeriod time in milliseconds the old master keeps serving the connections to it
+     * @return client of the new master
+     */
+    public CompletableFuture<RedisClient> handoffMaster(InetSocketAddress address, RedisURI uri, long gracePeriod) {
+        return changeMasterAlone(() -> {
+            ClientConnectionsEntry oldMaster = masterEntry;
+
+            RedisURI target = new RedisURI(uri.getScheme(), address.getHostString(), address.getPort());
+            retiredEntries.put(oldMaster.getClient(), oldMaster);
+
+            return CompletableFuture.completedFuture(target)
+                    .thenCompose(t -> changeMaster(t, oldMaster, setupMasterEntry(address, uri),
+                                                    oldEntry -> retireMaster(oldEntry, gracePeriod)))
+                    .whenComplete((r, e) -> {
+                        if (e != null) {
+                            retiredEntries.remove(oldMaster.getClient());
+                        }
+                    });
+        });
+    }
+
+    /**
+     * Takes the old master of a handoff out of use, in place of {@link #removeMaster(ClientConnectionsEntry)}:
+     * its connections serve until the grace period ends.
+     */
+    private void retireMaster(ClientConnectionsEntry oldEntry, long gracePeriod) {
+        removeSlaveEntry(oldEntry);
+        // The old connections must not report a disconnect of the address the master is at when they close:
+        // it stays connected, through the connections of the master. The endpoint may move to the address
+        // it has, as it does when the notification names none, and it may move back before this node has retired.
+        RedisClientConfig oldConfig = oldEntry.getClient().getConfig();
+        Consumer<InetSocketAddress> listener = oldConfig.getDisconnectedListener();
+        oldConfig.setDisconnectedListener(addr -> {
+            if (!addr.equals(masterEntry.getClient().getAddr())) {
+                listener.accept(addr);
+            }
+        });
+        oldEntry.retireAsync(gracePeriod)
+                .whenComplete((r, e) -> retiredEntries.remove(oldEntry.getClient()));
+    }
 
     private CompletableFuture<RedisClient> changeMaster(RedisURI address, ClientConnectionsEntry oldMaster,
-                              CompletableFuture<RedisClient> future) {
+                              CompletableFuture<RedisClient> future, Consumer<ClientConnectionsEntry> oldMasterRemoval) {
         return future.whenComplete((newMasterClient, e) -> {
             if (e != null) {
                 if (oldMaster != masterEntry) {
@@ -540,7 +619,7 @@ public class MasterSlaveEntry {
                 log.info("new master {} excluded from slaves", masterEntry.getClient().getAddr());
             }
 
-            removeMaster(oldMaster);
+            oldMasterRemoval.accept(oldMaster);
 
             // check if at least one slave is available, use master as slave if false
             if (!config.isSlaveNotUsed()) {
@@ -561,11 +640,14 @@ public class MasterSlaveEntry {
             return CompletableFuture.completedFuture(null);
         }
 
-        List<CompletableFuture<Void>> futures = new ArrayList<>(client2Entry.size() + 1);
+        List<CompletableFuture<Void>> futures = new ArrayList<>(client2Entry.size() + retiredEntries.size() + 1);
         if (masterEntry != null) {
             futures.add(masterEntry.shutdownAsync());
         }
         for (ClientConnectionsEntry entry : client2Entry.values()) {
+            futures.add(entry.shutdownAsync());
+        }
+        for (ClientConnectionsEntry entry : retiredEntries.values()) {
             futures.add(entry.shutdownAsync());
         }
 
@@ -686,6 +768,11 @@ public class MasterSlaveEntry {
             ClientConnectionsEntry slaveEntry = client2Entry.get(connection.getRedisClient());
             if (slaveEntry != null) {
                 entry = slaveEntry;
+            } else {
+                ClientConnectionsEntry retiredEntry = retiredEntries.get(connection.getRedisClient());
+                if (retiredEntry != null) {
+                    entry = retiredEntry;
+                }
             }
         }
         entry.returnConnection(connection);
@@ -706,6 +793,9 @@ public class MasterSlaveEntry {
         }
 
         ClientConnectionsEntry entry = getEntry(connection.getRedisClient());
+        if (entry == null) {
+            entry = retiredEntries.get(connection.getRedisClient());
+        }
         if (entry == null) {
             connection.closeAsync();
             return;

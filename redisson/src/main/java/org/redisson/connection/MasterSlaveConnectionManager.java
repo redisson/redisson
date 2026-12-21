@@ -95,6 +95,11 @@ public class MasterSlaveConnectionManager implements ConnectionManager {
             throw new IllegalArgumentException("clientAvailabilityZone can't be blank");
         }
 
+        if (configCopy.getMaintenanceNotifications() == MaintenanceNotificationsMode.ON
+                && configCopy.getProtocol() != Protocol.RESP3) {
+            throw new IllegalArgumentException("maintenanceNotifications ON requires RESP3 protocol");
+        }
+
         serviceManager = new ServiceManager(this.config, configCopy);
         serviceManager.checkClientAvailabilityZone(this.config, this.config.getReadMode());
         subscribeService = new PublishSubscribeService(this);
@@ -527,6 +532,14 @@ public class MasterSlaveConnectionManager implements ConnectionManager {
                 .setReconnectionDelay(config.getReconnectionDelay())
                 .setCommandMapper(serviceManager.getCommandMapper())
                 .setCredentialsResolver(serviceCfg.getCredentialsResolver())
+                .setMaintenanceEndpointType(serviceCfg.getMaintenanceEndpointType())
+                .setMaintenanceRelaxedTimeout(serviceCfg.getMaintenanceRelaxedTimeout())
+                .setMaintenanceListener((client, event) -> {
+                    // during a lazy connect getEntry() would park the executor thread on the connect latch
+                    if (isInitialized()) {
+                        onMaintenanceEvent(client, event);
+                    }
+                })
                 .setConnectedListener(addr -> {
                     if (!serviceManager.isShuttingDown()) {
                         NodeType nt = getNodeType(type, addr);
@@ -583,9 +596,14 @@ public class MasterSlaveConnectionManager implements ConnectionManager {
         
         if (type != NodeType.SENTINEL) {
             redisConfig.setDatabase(config.getDatabase());
+            // a sentinel has no maintenance notifications, with ON it would refuse every connection
+            redisConfig.setMaintenanceNotifications(serviceCfg.getMaintenanceNotifications());
         }
         
         return redisConfig;
+    }
+
+    protected void onMaintenanceEvent(RedisClient client, MaintenanceEvent event) {
     }
 
     private NodeType getNodeType(NodeType type, InetSocketAddress address) {

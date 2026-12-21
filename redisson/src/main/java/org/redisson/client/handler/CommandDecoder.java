@@ -39,6 +39,7 @@ import org.redisson.client.*;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.*;
 import org.redisson.client.protocol.decoder.MultiDecoder;
+import org.redisson.client.protocol.decoder.ObjectListReplayDecoder;
 import org.redisson.misc.LogHelper;
 import org.redisson.misc.RedisURI;
 import org.slf4j.Logger;
@@ -47,7 +48,10 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -63,6 +67,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     private static final char CR = '\r';
     private static final char LF = '\n';
     private static final char ZERO = '0';
+
+    private static final RedisCommand<List<Object>> PUSH = new RedisCommand<>("PUSH", new ObjectListReplayDecoder<>());
     
     final String scheme;
 
@@ -80,6 +86,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
 
     @Override
     protected final void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        if (isPushMessage(in)) {
+            decodePush(ctx.channel(), in);
+            return;
+        }
+
         QueueCommandHolder holder = getCommand(ctx);
         QueueCommand data = null;
         if (holder != null) {
@@ -92,6 +103,10 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         
         if (data == null) {
             while (in.writerIndex() > in.readerIndex()) {
+                // leave it to the next call, which decodes it as a push
+                if (isPushMessage(in)) {
+                    return;
+                }
                 int endIndex = skipCommand(in);
 
                 try {
@@ -116,7 +131,17 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                 endIndex = skipCommand(in);
             }
             if (data.isExecuted()) {
-                in.readerIndex(endIndex);
+                if (data instanceof CommandsData) {
+                    while (in.readerIndex() < endIndex) {
+                        if (isPushMessage(in)) {
+                            decodePush(ctx.channel(), in);
+                        } else {
+                            skipDecode(in);
+                        }
+                    }
+                } else {
+                    in.readerIndex(endIndex);
+                }
                 sendNext(ctx.channel());
                 return;
             }
@@ -131,6 +156,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         in.markReaderIndex();
         // The same walk as in decodeCommandBatch(), so that both read the same replies.
         for (int i = 0; i < data.getCommands().size(); i = nextReplyIndex(data, repliesOff, i)) {
+            // push messages between the replies aren't replies of the batch
+            skipPushMessages(in);
             skipDecode(in);
         }
         int endIndex = in.readerIndex();
@@ -181,6 +208,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             for (int i = 0; i < offIndex; i++) {
                 skipDecode(in); // the reply of ASKING, which is sent before CLIENT REPLY OFF
             }
+            // a push message after the reply of ASKING; decode() has taken those before the first reply
+            skipPushMessages(in);
             // A rejected CLIENT REPLY OFF leaves replies enabled for every command.
             if (in.getByte(in.readerIndex()) == '-') {
                 return false;
@@ -190,6 +219,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
 
             skipDecode(in); // CLIENT REPLY OFF's QUEUED reply
+            skipPushMessages(in);
             if (in.readByte() != '*') {
                 return false; // EXEC failed without executing CLIENT REPLY OFF.
             }
@@ -198,6 +228,53 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         } finally {
             in.readerIndex(startIndex);
         }
+    }
+
+    /**
+     * Returns whether the next message is a RESP3 push message that this decoder handles apart from replies.
+     *
+     * @param in buffer
+     * @return <code>true</code> if the next message is a push message
+     */
+    protected boolean isPushMessage(ByteBuf in) {
+        return in.writerIndex() > in.readerIndex()
+                && in.getByte(in.readerIndex()) == '>';
+    }
+
+    private void skipPushMessages(ByteBuf in) throws IOException {
+        while (isPushMessage(in)) {
+            skipDecode(in);
+        }
+    }
+
+    private void decodePush(Channel channel, ByteBuf in) throws Exception {
+        int endIndex = skipCommand(in);
+        CompletableFuture<List<Object>> promise = new CompletableFuture<>();
+        CommandData<List<Object>, List<Object>> push = new CommandData<>(promise, StringCodec.INSTANCE, PUSH, new Object[0]);
+        try {
+            decode(in, (CommandData<Object, Object>) (QueueCommand) push, null, channel, false, null, 0, new State());
+        } catch (Exception e) {
+            in.readerIndex(endIndex);
+            log.error("Unable to decode push message. channel: {}", channel, e);
+            return;
+        }
+        if (!push.isSuccess()) {
+            log.error("Unable to decode push message. channel: {}", channel, push.cause());
+            return;
+        }
+
+        List<Object> parts = promise.getNow(null);
+        if (log.isTraceEnabled()) {
+            log.trace("push message: {}, channel: {}", parts, channel);
+        }
+
+        RedisConnection connection = RedisConnection.getFrom(channel);
+        MaintenanceEvent event = MaintenanceEvent.parse(parts);
+        if (event == null || connection == null) {
+            log.debug("Push message ignored: {}, channel: {}", parts, channel);
+            return;
+        }
+        connection.getRedisClient().onMaintenanceEvent(event);
     }
 
     private void decode(ChannelHandlerContext ctx, ByteBuf in, QueueCommand data, int endIndex, State state) throws Exception {
@@ -280,7 +357,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
             }
         } else {
             try {
-                while (in.writerIndex() > in.readerIndex()) {
+                while (in.writerIndex() > in.readerIndex() && !isPushMessage(in)) {
                     decode(in, null, null, channel, false, null, 0, state);
                 }
                 sendNext(channel);
@@ -310,6 +387,11 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         // skipBatchCommand() waited for every reply of the batch, so one pass reads them all.
         for (int i = 0; i < commands.size(); i = nextReplyIndex(commandBatch, repliesOff, i)) {
             CommandData<Object, Object> commandData = null;
+
+            // A push message between two replies of the batch answers no command
+            while (isPushMessage(in)) {
+                decodePush(channel, in);
+            }
 
             int endIndex = skipCommand(in);
             try {

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RBucket;
+import org.redisson.api.RFuture;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.*;
 import org.redisson.client.codec.LongCodec;
@@ -294,6 +295,51 @@ public class RedisClientTest  {
         assertThat(cmd2.getPromise().get()).isEqualTo(1);
         assertThat(cmd3.getPromise().get()).isEqualTo(2);
         assertThat(cmd4.getPromise().get()).isEqualTo("PONG");
+
+        conn.sync(RedisCommands.FLUSHDB);
+    }
+
+    @Test
+    public void testPushMessageBetweenPipelineReplies() throws InterruptedException, ExecutionException, TimeoutException {
+        RedisConnection conn = redisClient.connect();
+        conn.sync(RedisCommands.CLIENT_TRACKING, "ON");
+        conn.sync(StringCodec.INSTANCE, RedisCommands.GET, "test-push");
+
+        List<CommandData<?, ?>> commands = new ArrayList<CommandData<?, ?>>();
+        CommandData<Void, Void> cmd1 = conn.create(StringCodec.INSTANCE, RedisCommands.SET, "test-push", "1");
+        commands.add(cmd1);
+        CommandData<Object, Object> cmd2 = conn.create(StringCodec.INSTANCE, RedisCommands.GET, "test-push");
+        commands.add(cmd2);
+        CommandData<String, String> cmd3 = conn.create(null, RedisCommands.PING);
+        commands.add(cmd3);
+
+        CompletableFuture<Void> p = new CompletableFuture<Void>();
+        conn.send(new CommandsData(p, commands, false, false));
+
+        // Redis invalidates the key, which this connection has read, right after the reply of SET:
+        // the push message stands before the reply of GET
+        assertThat(cmd2.getPromise().get(5, TimeUnit.SECONDS)).isEqualTo("1");
+        assertThat(cmd3.getPromise().get(5, TimeUnit.SECONDS)).isEqualTo("PONG");
+
+        conn.sync(RedisCommands.FLUSHDB);
+    }
+
+    @Test
+    public void testPushMessageBeforeBlockingCommandReply() throws InterruptedException, ExecutionException, TimeoutException {
+        RedisConnection conn = redisClient.connect();
+        conn.sync(RedisCommands.CLIENT_TRACKING, "ON");
+        conn.sync(StringCodec.INSTANCE, RedisCommands.GET, "test-push");
+
+        RFuture<List<Object>> f = conn.async(StringCodec.INSTANCE, RedisCommands.BLPOP, "test-push-queue", 10);
+        Thread.sleep(500);
+        assertThat(f.isDone()).isFalse();
+
+        // another connection changes the key while the command waits: the push message stands before its reply
+        RedisConnection c2 = redisClient.connect();
+        c2.sync(StringCodec.INSTANCE, RedisCommands.SET, "test-push", "1");
+        c2.sync(StringCodec.INSTANCE, RedisCommands.RPUSH, "test-push-queue", "2");
+
+        assertThat(f.toCompletableFuture().get(5, TimeUnit.SECONDS)).containsExactly("test-push-queue", "2");
 
         conn.sync(RedisCommands.FLUSHDB);
     }

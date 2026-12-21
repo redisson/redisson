@@ -47,12 +47,16 @@ import io.netty.util.concurrent.FutureListener;
 import org.redisson.api.RFuture;
 import org.redisson.client.handler.RedisChannelInitializer;
 import org.redisson.client.handler.RedisChannelInitializer.Type;
+import org.redisson.config.MaintenanceNotificationsMode;
 import org.redisson.misc.CompletableFutureWrapper;
 import org.redisson.misc.RedisURI;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /**
  * Low-level Redis client
@@ -61,6 +65,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  */
 public final class RedisClient {
+
+    private static final Logger log = LoggerFactory.getLogger(RedisClient.class);
 
     private final AtomicReference<CompletableFuture<InetSocketAddress>> resolvedAddrFuture = new AtomicReference<>();
     private final Bootstrap bootstrap;
@@ -79,6 +85,8 @@ public final class RedisClient {
     private boolean hasOwnGroup;
     private boolean hasOwnResolver;
     private volatile boolean shutdown;
+
+    private final MaintenanceWindow maintenanceWindow = new MaintenanceWindow(System::nanoTime);
 
     public static RedisClient create(RedisClientConfig config) {
         return new RedisClient(config);
@@ -418,6 +426,86 @@ public final class RedisClient {
 
     public boolean isShutdown() {
         return shutdown || bootstrap.config().group().isShuttingDown();
+    }
+
+    /**
+     * Returns whether the node is under maintenance according to its maintenance notifications.
+     *
+     * @return <code>true</code> if under maintenance
+     */
+    public boolean isMaintenanceInProgress() {
+        return maintenanceWindow.isOpen();
+    }
+
+    /**
+     * Keeps the node under maintenance for the given time, as a MOVING notification does for its grace period.
+     * A connection manager calls it for the node which a MOVING notification has moved an endpoint to:
+     * that node takes the endpoint over during the grace period, and no connection to it has received
+     * the notification.
+     *
+     * @param time time in milliseconds
+     */
+    public void extendMaintenance(long time) {
+        maintenanceWindow.openMoving(TimeUnit.MILLISECONDS.toNanos(time));
+    }
+
+    /**
+     * Handles a maintenance notification received by a connection of this client.
+     * Called in the connection's event loop.
+     *
+     * @param event maintenance notification
+     */
+    public void onMaintenanceEvent(MaintenanceEvent event) {
+        // a server sends notifications only on request, but if one comes unrequested, nothing follows it
+        if (config.getMaintenanceNotifications() == MaintenanceNotificationsMode.OFF) {
+            log.debug("Maintenance notification {} received from {} is ignored, notifications are off", event, this);
+            return;
+        }
+
+        // Every connection to the node receives a copy, so only a notification that starts a maintenance is
+        // logged at info level. Not atomic with the update: copies handled at the same moment may all be logged.
+        boolean started = !maintenanceWindow.isOpen();
+        switch (event.getType()) {
+            case MIGRATING:
+            case FAILING_OVER:
+            case SMIGRATING:
+                maintenanceWindow.open();
+                break;
+            case MIGRATED:
+            case FAILED_OVER:
+            case SMIGRATED:
+                maintenanceWindow.close(TimeUnit.MILLISECONDS.toNanos(config.getMaintenanceRelaxedTimeout()));
+                started = false;
+                break;
+            case MOVING:
+                maintenanceWindow.openMoving(TimeUnit.SECONDS.toNanos(event.getTime()));
+                break;
+            default:
+                throw new AssertionError("unhandled " + event.getType());
+        }
+
+        if (started) {
+            log.info("Maintenance notification {} received from {}, the node is under maintenance", event, this);
+        } else {
+            log.debug("Maintenance notification {} received from {}", event, this);
+        }
+
+        BiConsumer<RedisClient, MaintenanceEvent> listener = config.getMaintenanceListener();
+        if (listener == null) {
+            return;
+        }
+        // not in the event loop: a listener may close connections, including the one that decodes this event
+        try {
+            executor.execute(() -> {
+                try {
+                    listener.accept(this, event);
+                } catch (Exception e) {
+                    log.error("Unable to handle maintenance notification {} of {}", event, this, e);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.debug("Maintenance notification {} of {} isn't handled, the executor is shut down", event, this);
+        }
     }
 
     private void shutdown(CompletableFuture<Void> result) {

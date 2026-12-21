@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -486,10 +487,10 @@ public class RedissonSemaphoreTest extends BaseConcurrentTest {
         s.trySetPermits(1);
         s.acquire();
 
-        CompletableFuture<RedissonLockEntry> subscription = new CompletableFuture<>();
+        CompletableFuture<RedissonSemaphoreEntry> subscription = new CompletableFuture<>();
         new MockUp<SemaphorePubSub>() {
             @Mock
-            public CompletableFuture<RedissonLockEntry> subscribe(String entryName, String channelName) {
+            public CompletableFuture<RedissonSemaphoreEntry> subscribe(String entryName, String channelName) {
                 return subscription;
             }
         };
@@ -498,5 +499,70 @@ public class RedissonSemaphoreTest extends BaseConcurrentTest {
         assertThat(waiter.toCompletableFuture().get(3, TimeUnit.SECONDS)).isFalse();
         Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(subscription).isCancelled());
         s.release();
+    }
+
+    @Test
+    public void testAsyncWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(0);
+
+        RFuture<Void> waiter1 = s.acquireAsync(3);
+        Thread.sleep(300);
+        RFuture<Void> waiter2 = s.acquireAsync(1);
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release();
+
+        try {
+            waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(waiter1.toCompletableFuture()).isNotDone();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testBlockedWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        RSemaphore s = redisson.getSemaphore("test");
+        s.trySetPermits(0);
+
+        AtomicBoolean acquired = new AtomicBoolean();
+        Thread waiter1 = new Thread(() -> {
+            try {
+                s.acquire(3);
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        Thread waiter2 = new Thread(() -> {
+            try {
+                acquired.set(s.tryAcquire(1, 10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        waiter1.start();
+        Thread.sleep(300);
+        waiter2.start();
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release();
+
+        try {
+            waiter2.join(3_000);
+            assertThat(acquired).isTrue();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            // a waiter that was not woken would take a permit of a later test
+            waiter1.interrupt();
+            waiter2.interrupt();
+            waiter1.join();
+            waiter2.join();
+        }
     }
 }

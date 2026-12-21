@@ -36,6 +36,8 @@ import org.redisson.client.protocol.RedisCommands;
 import org.redisson.client.protocol.decoder.ListMultiDecoder2;
 import org.redisson.client.protocol.decoder.ObjectListReplayDecoder;
 import org.redisson.config.DelayStrategy;
+import org.redisson.config.MaintenanceNotificationsMode;
+import org.redisson.config.Protocol;
 import org.redisson.config.ReadMode;
 import org.redisson.connection.ClientConnectionsEntry;
 import org.redisson.connection.ConnectionManager;
@@ -452,10 +454,13 @@ public class RedisExecutor<V, R> {
                     }
                 }
             } else {
-                if (RedisCommands.BZMPOP.getName().equals(command.getName())) {
+                if (RedisCommands.BZMPOP.getName().equals(command.getName())
+                        || RedisCommands.BLMPOP.getName().equals(command.getName())) {
                     popTimeout = Long.parseLong(params[0].toString()) * 1000;
                 } else if (RedisCommands.BZMOVE.getName().equals(command.getName())) {
                     popTimeout = Long.parseLong(params[3].toString()) * 1000;
+                } else if (RedisCommands.BLMOVEM.getName().equals(command.getName())) {
+                    popTimeout = Long.parseLong(params[4].toString()) * 1000;
                 } else {
                     popTimeout = Long.parseLong(params[params.length - 1].toString()) * 1000;
                 }
@@ -470,8 +475,35 @@ public class RedisExecutor<V, R> {
             timeoutTime += 1000;
         }
 
-        long timeoutAmount = timeoutTime;
-        TimerTask timeoutResponseTask = timeout -> {
+        TimerTask timeoutResponseTask = newResponseTimeoutTask(attemptPromise, connection, timeoutTime);
+
+        TimerTask task = timeoutResponseTask;
+        RedisClientConfig clientConfig = connection.getRedisClient().getConfig();
+
+        if (clientConfig.getProtocol() == Protocol.RESP3
+                && clientConfig.getMaintenanceNotifications() != MaintenanceNotificationsMode.OFF
+                    && clientConfig.getMaintenanceRelaxedTimeout() > responseTimeout
+                        && (command == null || !command.isBlockingCommand())) {
+            long extension = clientConfig.getMaintenanceRelaxedTimeout() - responseTimeout;
+            long relaxedTimeoutTime = timeoutTime + extension;
+            task = t -> {
+
+                if (!attemptPromise.isDone()
+                        && connection.getRedisClient().isMaintenanceInProgress()) {
+                    TimerTask relaxedTimeoutTask = newResponseTimeoutTask(attemptPromise, connection, relaxedTimeoutTime);
+                    timeout = Optional.of(connectionManager.getServiceManager().newTimeout(relaxedTimeoutTask,
+                                                                        extension, TimeUnit.MILLISECONDS));
+                    return;
+                }
+                timeoutResponseTask.run(t);
+            };
+        }
+
+        timeout = Optional.of(connectionManager.getServiceManager().newTimeout(task, timeoutTime, TimeUnit.MILLISECONDS));
+    }
+
+    private TimerTask newResponseTimeoutTask(CompletableFuture<R> attemptPromise, RedisConnection connection, long timeoutAmount) {
+        return timeout -> {
             if (isResendAllowed(attempt, attempts)) {
                 if (!attemptPromise.completeExceptionally(new CancellationException())) {
                     return;
@@ -500,8 +532,6 @@ public class RedisExecutor<V, R> {
                             + " Netty pending tasks: " + pendingTasks + ", "
                             + LogHelper.toString(command, params) + ", channel: " + connection.getChannel()));
         };
-
-        timeout = Optional.of(connectionManager.getServiceManager().newTimeout(timeoutResponseTask, timeoutTime, TimeUnit.MILLISECONDS));
     }
 
     private boolean isResendAllowed(int attempt, int attempts) {
@@ -927,6 +957,11 @@ public class RedisExecutor<V, R> {
         }
 
         MasterSlaveEntry entry = source.getEntry();
+        if (entry != null && !ignoreRedirect) {
+            // broadcast commands pin one entry per master; following replacedBy on scale-in
+            // would send a second copy to a master that already has its own copy
+            entry = resolveReplacedEntry(entry);
+        }
         if (source.getRedisClient() != null) {
             entry = connectionManager.getEntry(source.getRedisClient());
         }
@@ -936,6 +971,21 @@ public class RedisExecutor<V, R> {
             } else {
                 entry = connectionManager.getWriteEntry(source.getSlot());
             }
+        }
+        return entry;
+    }
+
+    /**
+     * A pinned entry can be replaced by a new one during cluster topology refresh
+     * while the command is being retried. Without following the replacement chain,
+     * retries keep using the old entry whose client has already been shut down,
+     * so every retry fails with a misleading "RedisClient is shutdown" error.
+     */
+    static MasterSlaveEntry resolveReplacedEntry(MasterSlaveEntry entry) {
+        MasterSlaveEntry replacedBy = entry.getReplacedBy();
+        while (replacedBy != null) {
+            entry = replacedBy;
+            replacedBy = entry.getReplacedBy();
         }
         return entry;
     }

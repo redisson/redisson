@@ -35,6 +35,7 @@ import org.redisson.client.protocol.Decoder;
 import org.redisson.client.protocol.Encoder;
 import org.redisson.client.protocol.RedisCommand;
 import org.redisson.client.protocol.RedisCommands;
+import org.redisson.client.protocol.ScoredEntry;
 import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.codec.SerializationCodec;
 import org.redisson.config.*;
@@ -1432,6 +1433,52 @@ public class RedissonTest extends RedisDockerTest {
         Thread.sleep(3000);
         b.set("3");
         assertThat(b.get()).isEqualTo("3");
+
+        cc.shutdown();
+        s.stop();
+    }
+
+    @Test
+    public void testBlockingCommandsWithoutLeadingKeyAfterMasterChange() throws Exception {
+        SimpleDnsServer s = new SimpleDnsServer(List.of("127.0.0.1"));
+
+        Config config = createConfig();
+        config.setAddressResolverGroupFactory(new SequentialDnsAddressResolverFactory() {
+            @Override
+            public AddressResolverGroup<InetSocketAddress> create(Class<? extends DatagramChannel> channelType, Class<? extends SocketChannel> socketChannelType, DnsServerAddressStreamProvider nameServerProvider) {
+                return super.create(channelType, socketChannelType, hostname ->
+                        DnsServerAddresses.singleton(s.getAddr()).stream());
+            }
+        });
+        config.useSingleServer()
+                .setDnsMonitoringInterval(500)
+                .setAddress("redis://masterhost:" + CONTAINER.getFirstMappedPort());
+
+        RedissonClient cc = Redisson.create(config);
+        RFuture<Map<String, List<Integer>>> elements = cc.<Integer>getBlockingQueue("test-queue")
+                .pollFirstFromAnyAsync(Duration.ofSeconds(60), 1);
+        RFuture<List<ScoredEntry<Integer>>> entries = cc.<Integer>getScoredSortedSet("test-set")
+                .pollFirstEntriesAsync(Duration.ofSeconds(60), 1);
+
+        RFuture<Integer> element = cc.<Integer>getBlockingQueue("test-queue-with-leading-key")
+                .pollAsync(60, TimeUnit.SECONDS);
+        Thread.sleep(1000);
+        assertThat(elements.isDone()).isFalse();
+        assertThat(entries.isDone()).isFalse();
+        assertThat(element.isDone()).isFalse();
+
+        s.updateRotation(List.of("127.0.0.2"));
+
+        MasterSlaveEntry entry = ((Redisson) cc).getCommandExecutor().getConnectionManager().getEntrySet().iterator().next();
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> entry.getClient().getAddr().getAddress().getHostAddress().equals("127.0.0.2"));
+
+        redisson.getBlockingQueue("test-queue").add(1);
+        redisson.getScoredSortedSet("test-set").add(1, 2);
+        assertThat(elements.get(5, TimeUnit.SECONDS)).containsExactly(Map.entry("test-queue", List.of(1)));
+        assertThat(entries.get(5, TimeUnit.SECONDS)).extracting(ScoredEntry::getValue).containsExactly(2);
+        redisson.getBlockingQueue("test-queue-with-leading-key").add(3);
+        assertThat(element.get(5, TimeUnit.SECONDS)).isEqualTo(3);
 
         cc.shutdown();
         s.stop();

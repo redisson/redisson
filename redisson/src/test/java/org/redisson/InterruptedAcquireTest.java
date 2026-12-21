@@ -7,6 +7,8 @@ import mockit.Mock;
 import mockit.MockUp;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.RFuture;
 import org.redisson.api.LockOptions;
 import org.redisson.client.RedisException;
@@ -34,10 +36,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A thread that is interrupted while it waits for the reply of the acquisition script does not get the lock.
- * The watchdog must not renew the lock for it then, also when Redis has acquired the lock.
+ * The watchdog must not renew the lock for it then, also when Redis has acquired the lock. The same holds for
+ * a caller that cancels the future of an asynchronous tryLock before the reply arrives.
  */
 public class InterruptedAcquireTest {
 
@@ -357,6 +361,109 @@ public class InterruptedAcquireTest {
 
         lock.lockAsync().toCompletableFuture().join();
         assertThat(isRenewed(lock, Thread.currentThread().getId())).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lock", "spin", "multilock"})
+    public void testCancelledAsyncTryLockDoesNotRenewTheLock(String kind) {
+        RedissonBaseLock lock = lock(kind);
+
+        // the caller gives up before the reply arrives, and Redis acquires the lock for that thread anyway
+        RFuture<Boolean> acquisition = lock.tryLockAsync(99);
+        assertThat(acquisition.cancel(false)).isTrue();
+        replyWith(acquiredReply(kind));
+
+        assertThat(lock.isExpirationRenewalScheduled(99)).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lock", "spin", "multilock"})
+    public void testCancelledAsyncTryLockKeepsTheRenewalOfAHeldLock(String kind) {
+        RedissonBaseLock lock = lock(kind);
+        long threadId = Thread.currentThread().getId();
+        replyWith(acquiredReply(kind));
+        assertThat(lock.tryLock()).isTrue();
+
+        // Another acquisition by the same thread is cancelled and granted anyway. Only that one leaves the
+        // renewal: one hold of the thread is left in it, and the last lines take it out.
+        reply = new CompletableFuture<>();
+        RFuture<Boolean> acquisition = lock.tryLockAsync();
+        assertThat(acquisition.cancel(false)).isTrue();
+        replyWith(acquiredReply(kind));
+
+        assertThat(lock.isExpirationRenewalScheduled(threadId)).isTrue();
+        lock.cancelExpirationRenewal(threadId);
+        assertThat(lock.isExpirationRenewalScheduled(threadId)).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lock", "spin", "multilock"})
+    public void testAsyncTryLockIsRenewedWhenItsResultArrives(String kind) {
+        RedissonBaseLock lock = lock(kind);
+
+        // An unlock chained to the result has to find the lock in the renewal. The reply is completed directly
+        // here, and a stage completed directly runs its callbacks last added first, so the lock must not rely on
+        // the order of two callbacks of one stage.
+        AtomicReference<Boolean> renewedAtResult = new AtomicReference<>();
+        lock.tryLockAsync(99).thenAccept(r -> renewedAtResult.set(lock.isExpirationRenewalScheduled(99)));
+        replyWith(acquiredReply(kind));
+
+        assertThat(renewedAtResult.get()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lock", "spin", "multilock"})
+    public void testAsyncTryLockDoesNotRenewALockItDidNotGet(String kind) {
+        RedissonBaseLock lock = lock(kind);
+        // the spin lock's script replies with the time the lock has left, in ms
+        Object notAcquired = false;
+        if ("spin".equals(kind)) {
+            notAcquired = 1000L;
+        }
+        replyWith(notAcquired);
+
+        assertThat(lock.tryLockAsync(99).toCompletableFuture()).isCompletedWithValue(false);
+        assertThat(lock.isExpirationRenewalScheduled(99)).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lock", "spin", "multilock"})
+    public void testAsyncTryLockFailsWithTheFailureOfTheScript(String kind) {
+        RedissonBaseLock lock = lock(kind);
+        RedisException failure = new RedisException("script failed");
+        reply.completeExceptionally(failure);
+
+        CompletableFuture<Boolean> acquisition = lock.tryLockAsync(99).toCompletableFuture();
+
+        // checked first, so that a result that never comes fails the test instead of blocking it
+        assertThat(acquisition).isCompletedExceptionally();
+        assertThatThrownBy(acquisition::get).isInstanceOf(ExecutionException.class).cause().isSameAs(failure);
+        assertThat(lock.isExpirationRenewalScheduled(99)).isFalse();
+    }
+
+    private RedissonBaseLock lock(String kind) {
+        if ("spin".equals(kind)) {
+            return spinLock();
+        }
+        if ("multilock".equals(kind)) {
+            return multiLock();
+        }
+        return lock();
+    }
+
+    // The decoded reply of an acquisition script that got the lock. The decoder of EVAL_NULL_BOOLEAN reports a
+    // null reply as true; the spin lock's EVAL_LONG leaves it as it is.
+    private static Object acquiredReply(String kind) {
+        if ("spin".equals(kind)) {
+            return null;
+        }
+        return true;
+    }
+
+    // The decoded reply is a Boolean or a Long, by the command the lock sends its script with.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void replyWith(Object decoded) {
+        ((CompletableFuture) reply).complete(decoded);
     }
 
     // Runs the acquisition on a thread and interrupts it after the script was sent and before its reply arrived.

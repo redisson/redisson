@@ -49,15 +49,18 @@ public class RedissonMultiLock implements RLock {
         private final long leaseTime;
         private final TimeUnit unit;
 
+        private final CompletableFuture<?> result;
+
         private long remainTime;
         private long time = System.currentTimeMillis();
         private int failedLocksLimit;
         
-        LockState(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
+        LockState(long waitTime, long leaseTime, TimeUnit unit, long threadId, CompletableFuture<?> result) {
             this.waitTime = waitTime;
             this.leaseTime = leaseTime;
             this.unit = unit;
             this.threadId = threadId;
+            this.result = result;
 
             if (leaseTime > 0) {
                 if (waitTime > 0) {
@@ -80,6 +83,10 @@ public class RedissonMultiLock implements RLock {
         }
         
         CompletionStage<Boolean> tryAcquireLockAsync(ListIterator<RLock> iterator) {
+            if (result.isDone()) {
+                return unlockInnerAsync(acquiredLocks, threadId).thenApply(r -> false);
+            }
+
             if (!iterator.hasNext()) {
                 return checkLeaseTimeAsync();
             }
@@ -228,16 +235,33 @@ public class RedissonMultiLock implements RLock {
             }
         }
 
-        CompletionStage<Void> f = tryLockAsyncCycle(threadId, leaseTime, TimeUnit.MILLISECONDS, waitTime);
-        return new CompletableFutureWrapper<>(f);
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        tryLockAsyncCycle(threadId, leaseTime, TimeUnit.MILLISECONDS, waitTime, result);
+        return new CompletableFutureWrapper<>(result);
     }
     
-    protected CompletionStage<Void> tryLockAsyncCycle(long threadId, long leaseTime, TimeUnit unit, long waitTime) {
-        return tryLockAsync(waitTime, leaseTime, unit, threadId).thenCompose(res -> {
-            if (res) {
-                return CompletableFuture.completedFuture(null);
-            } else {
-                return tryLockAsyncCycle(threadId, leaseTime, unit, waitTime);
+    protected void tryLockAsyncCycle(long threadId, long leaseTime, TimeUnit unit, long waitTime,
+                                     CompletableFuture<Void> result) {
+        LockState state = new LockState(waitTime, leaseTime, unit, threadId, result);
+        state.tryAcquireLockAsync(locks.listIterator()).whenComplete((acquired, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
+            if (acquired) {
+                if (!result.complete(null)) {
+                    unlockInnerAsync(state.acquiredLocks, threadId);
+                }
+                return;
+            }
+
+            if (!result.isDone()) {
+                try {
+                    tryLockAsyncCycle(threadId, leaseTime, unit, waitTime, result);
+                } catch (Exception ex) {
+                    result.completeExceptionally(ex);
+                }
             }
         });
     }
@@ -416,9 +440,19 @@ public class RedissonMultiLock implements RLock {
 
     @Override
     public RFuture<Boolean> tryLockAsync(long waitTime, long leaseTime, TimeUnit unit, long threadId) {
-        LockState state = new LockState(waitTime, leaseTime, unit, threadId);
-        CompletionStage<Boolean> f = state.tryAcquireLockAsync(locks.listIterator());
-        return new CompletableFutureWrapper<>(f);
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        LockState state = new LockState(waitTime, leaseTime, unit, threadId, result);
+        state.tryAcquireLockAsync(locks.listIterator()).whenComplete((acquired, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+                return;
+            }
+
+            if (!result.complete(acquired) && acquired) {
+                unlockInnerAsync(state.acquiredLocks, threadId);
+            }
+        });
+        return new CompletableFutureWrapper<>(result);
     }
     
     @Override

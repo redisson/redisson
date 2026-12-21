@@ -37,6 +37,7 @@ import org.redisson.misc.Hash;
 import org.redisson.pubsub.PublishSubscribeService;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -164,6 +165,14 @@ public abstract class RedissonObject implements RObject {
     protected final long toSeconds(long timeout, TimeUnit unit) {
         long seconds = unit.toSeconds(timeout);
         if (timeout != 0 && seconds == 0) {
+            seconds = 1;
+        }
+        return seconds;
+    }
+
+    protected final long toTimeoutSeconds(Duration timeout) {
+        long seconds = timeout.getSeconds();
+        if (seconds == 0 && timeout.getNano() > 0) {
             seconds = 1;
         }
         return seconds;

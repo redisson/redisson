@@ -80,8 +80,8 @@ public class CompositeAsyncIterator<T> implements AsyncIterator<T> {
                     result.completeExceptionally(new CompletionException(e2));
                     return;
                 }
-                result.complete(v2);
                 counter++;
+                result.complete(v2);
             });
         });
         return result;

@@ -783,4 +783,70 @@ public class RedissonPermitExpirableSemaphoreTest extends BaseConcurrentTest {
         assertThat(s.tryAcquireAsync(1).toCompletableFuture().get(3, TimeUnit.SECONDS)).isEmpty();
         s.release(id);
     }
+
+    @Test
+    public void testAsyncWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        // a name of its own: a waiter that is left would take permits of later tests
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-smaller-async-waiter");
+        s.trySetPermits(3);
+        List<String> ids = s.acquire(3);
+
+        RFuture<List<String>> waiter1 = s.acquireAsync(3);
+        Thread.sleep(300);
+        RFuture<List<String>> waiter2 = s.tryAcquireAsync(1, 10, 60, TimeUnit.SECONDS);
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release(ids.get(0));
+
+        try {
+            assertThat(waiter2.toCompletableFuture().get(3, TimeUnit.SECONDS)).hasSize(1);
+            assertThat(waiter1.toCompletableFuture()).isNotDone();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            waiter1.cancel(false);
+            waiter2.cancel(false);
+        }
+    }
+
+    @Test
+    public void testBlockedWaiterBehindOneThatWantsMoreGetsThePermit() throws Exception {
+        RPermitExpirableSemaphore s = redisson.getPermitExpirableSemaphore("test-smaller-blocked-waiter");
+        s.trySetPermits(3);
+        List<String> ids = s.acquire(3);
+
+        AtomicBoolean acquired = new AtomicBoolean();
+        Thread waiter1 = new Thread(() -> {
+            try {
+                s.acquire(3);
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        Thread waiter2 = new Thread(() -> {
+            try {
+                acquired.set(s.tryAcquire(10, 60, TimeUnit.SECONDS) != null);
+            } catch (InterruptedException e) {
+                // the test ends the wait
+            }
+        });
+        waiter1.start();
+        Thread.sleep(300);
+        waiter2.start();
+        Thread.sleep(300);
+
+        // the message wakes waiter 1: one permit is not enough for it
+        s.release(ids.get(0));
+
+        try {
+            waiter2.join(3_000);
+            assertThat(acquired).isTrue();
+            assertThat(s.availablePermits()).isZero();
+        } finally {
+            waiter1.interrupt();
+            waiter2.interrupt();
+            waiter1.join();
+            waiter2.join();
+        }
+    }
 }

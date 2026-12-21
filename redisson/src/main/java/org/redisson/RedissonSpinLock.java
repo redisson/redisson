@@ -274,9 +274,7 @@ public final class RedissonSpinLock extends RedissonBaseLock {
 
     @Override
     public RFuture<Boolean> tryLockAsync(long threadId) {
-        RFuture<Long> longRFuture = tryAcquireAsync(-1, null, threadId, true);
-        CompletionStage<Boolean> f = longRFuture.thenApply(res -> res == null);
-        return new CompletableFutureWrapper<>(f);
+        return renewIfReceived(threadId, tryAcquireAsync(-1, null, threadId, false).thenApply(ttl -> ttl == null));
     }
 
     @Override

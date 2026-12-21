@@ -5,12 +5,16 @@ import org.junit.jupiter.api.Test;
 import org.redisson.api.DeletedObjectListener;
 import org.redisson.api.ExpiredObjectListener;
 import org.redisson.api.RLockRx;
+import org.redisson.api.RReadWriteLockRx;
 import org.redisson.rx.BaseRxTest;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 public class RedissonLockRxTest extends BaseRxTest {
 
@@ -23,6 +27,38 @@ public class RedissonLockRxTest extends BaseRxTest {
         sync(m.lock());
         assertThat(sync(l1.isLocked())).isTrue();
         assertThat(sync(l2.isLocked())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockTimeoutGivesBackTheLocks() {
+        RLockRx l1 = redisson.getLock("multiLockRxTimeout1");
+        RLockRx l2 = redisson.getLock("multiLockRxTimeout2");
+
+        sync(l2.lock(1, TimeUnit.SECONDS, Long.MAX_VALUE));
+
+        RLockRx m = redisson.getMultiLock(l1, l2);
+        assertThatThrownBy(() -> sync(m.lock().timeout(300, TimeUnit.MILLISECONDS)))
+                .hasRootCauseInstanceOf(TimeoutException.class);
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !sync(l1.isLocked()) && !sync(l2.isLocked()));
+    }
+
+    @Test
+    public void testReadWriteLockIsLocked() {
+        RReadWriteLockRx rw = redisson.getReadWriteLock("rwlock");
+        RLockRx readLock = rw.readLock();
+        RLockRx writeLock = rw.writeLock();
+        long threadId = 1;
+
+        sync(readLock.lock(threadId));
+        assertThat(sync(readLock.isLocked())).isTrue();
+        assertThat(sync(writeLock.isLocked())).isFalse();
+        sync(readLock.unlock(threadId));
+
+        sync(writeLock.lock(threadId));
+        assertThat(sync(writeLock.isLocked())).isTrue();
+        assertThat(sync(readLock.isLocked())).isFalse();
+        sync(writeLock.unlock(threadId));
     }
 
     @Test
@@ -62,7 +98,8 @@ public class RedissonLockRxTest extends BaseRxTest {
 
             sync(lock1.lock(5, TimeUnit.SECONDS));
             sync(lock1.unlock());
-            assertThat(latch.getCount()).isEqualTo(3);
+
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(latch.getCount()).isEqualTo(3));
 
             try {
                 sync(lock1.lock(5, TimeUnit.SECONDS));
@@ -77,7 +114,7 @@ public class RedissonLockRxTest extends BaseRxTest {
                 sync(lock1.lock(5, TimeUnit.SECONDS));
                 sync(lock1.unlock());
                 assertThat(sync(lock1.isLocked())).isFalse();
-                assertThat(latch.getCount()).isEqualTo(1);
+                await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(latch.getCount()).isEqualTo(1));
 
                 sync(lock1.removeListener(listenerId2));
                 sync(lock1.lock(5, TimeUnit.SECONDS));

@@ -4,12 +4,17 @@ import org.junit.jupiter.api.Test;
 import org.redisson.api.DeletedObjectListener;
 import org.redisson.api.ExpiredObjectListener;
 import org.redisson.api.RLockReactive;
+import org.redisson.api.RReadWriteLockReactive;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 public class RedissonLockReactiveTest extends BaseReactiveTest {
 
@@ -22,6 +27,38 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
         sync(m.lock());
         assertThat(sync(l1.isLocked())).isTrue();
         assertThat(sync(l2.isLocked())).isTrue();
+    }
+
+    @Test
+    public void testMultiLockTimeoutGivesBackTheLocks() {
+        RLockReactive l1 = redisson.getLock("multiLockReactiveTimeout1");
+        RLockReactive l2 = redisson.getLock("multiLockReactiveTimeout2");
+
+        sync(l2.lock(1, TimeUnit.SECONDS, Long.MAX_VALUE));
+
+        RLockReactive m = redisson.getMultiLock(l1, l2);
+        assertThatThrownBy(() -> sync(m.tryLock(10, TimeUnit.SECONDS).timeout(Duration.ofMillis(300))))
+                .hasRootCauseInstanceOf(TimeoutException.class);
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !sync(l1.isLocked()) && !sync(l2.isLocked()));
+    }
+
+    @Test
+    public void testReadWriteLockIsLocked() {
+        RReadWriteLockReactive rw = redisson.getReadWriteLock("rwlock");
+        RLockReactive readLock = rw.readLock();
+        RLockReactive writeLock = rw.writeLock();
+        long threadId = 1;
+
+        sync(readLock.lock(threadId));
+        assertThat(sync(readLock.isLocked())).isTrue();
+        assertThat(sync(writeLock.isLocked())).isFalse();
+        sync(readLock.unlock(threadId));
+
+        sync(writeLock.lock(threadId));
+        assertThat(sync(writeLock.isLocked())).isTrue();
+        assertThat(sync(readLock.isLocked())).isFalse();
+        sync(writeLock.unlock(threadId));
     }
 
     @Test
@@ -61,7 +98,8 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
 
             sync(lock1.lock(5, TimeUnit.SECONDS));
             sync(lock1.unlock());
-            assertThat(latch.getCount()).isEqualTo(3);
+
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(latch.getCount()).isEqualTo(3));
 
             try {
                 sync(lock1.lock(5, TimeUnit.SECONDS));
@@ -76,7 +114,7 @@ public class RedissonLockReactiveTest extends BaseReactiveTest {
                 sync(lock1.lock(5, TimeUnit.SECONDS));
                 sync(lock1.unlock());
                 assertThat(sync(lock1.isLocked())).isFalse();
-                assertThat(latch.getCount()).isEqualTo(1);
+                await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(latch.getCount()).isEqualTo(1));
 
                 sync(lock1.removeListener(listenerId2));
                 sync(lock1.lock(5, TimeUnit.SECONDS));

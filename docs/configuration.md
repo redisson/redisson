@@ -192,6 +192,28 @@ Allows to declare which Valkey capabilities should be supported. Available value
 
 - `REDIRECT` - This option indicates that the client is capable of handling redirect messages.
 
+**maintenanceNotifications**
+
+Default value: `AUTO`
+
+Defines whether Redisson asks the server for maintenance notifications, the smart client handoffs of Redis Software and Redis Cloud. Requires **Redis Cloud** or **Redis Software 8.0.2+**, and the `RESP3` protocol. See [Maintenance notifications](fault-tolerance-and-recovery.md#maintenance-notifications). Available values:
+
+- `AUTO` - requests notifications on each connection; a connection works without them if the server doesn't support them.
+- `ON` - requests notifications on each connection; a connection fails if the server rejects the request.
+- `OFF` - doesn't request notifications.
+
+**maintenanceEndpointType**
+
+Default value: `AUTO`
+
+Defines the endpoint format the server uses in MOVING notifications. Available values: `AUTO`, `INTERNAL_IP`, `INTERNAL_FQDN`, `EXTERNAL_IP`, `EXTERNAL_FQDN`, `NONE`. `AUTO` selects an internal endpoint for a private or loopback server address and an external one otherwise, a fully qualified domain name for TLS connections and an IP address otherwise. With `NONE` the server names no endpoint and Redisson connects to the configured address again, which suits an address that stays the same during a move, like the one of a load balancer.
+
+**maintenanceRelaxedTimeout**
+
+Default value: `10000`
+
+Response timeout in milliseconds of non-blocking commands sent to a node under maintenance. Applied only if greater than the `timeout` setting.
+
 **lockWatchdogTimeout**
 
 Default value: `30000`

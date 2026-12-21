@@ -2,6 +2,7 @@ package org.redisson.renewal;
 
 import io.netty.util.Timeout;
 import io.netty.util.TimerTask;
+import mockit.Injectable;
 import mockit.Mock;
 import mockit.MockUp;
 import nl.altindag.log.LogCaptor;
@@ -15,6 +16,7 @@ import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.command.NoSyncedSlavesException;
 import org.redisson.config.Config;
 import org.redisson.connection.ConnectionManager;
+import org.redisson.connection.MasterSlaveEntry;
 import org.redisson.connection.ServiceManager;
 import org.redisson.misc.CompletableFutureWrapper;
 
@@ -45,6 +47,9 @@ public class RenewalTaskReplicaLagTest {
     private record Script(boolean synced, List<Object> keys, CompletableFuture<Object> reply) {
     }
 
+    @Injectable
+    private MasterSlaveEntry master;
+
     private final List<Script> scripts = new ArrayList<>();
     private final Config config = new Config();
     private final Map<String, Integer> slots = new HashMap<>();
@@ -74,6 +79,11 @@ public class RenewalTaskReplicaLagTest {
             @Mock
             public int calcSlot(String key) {
                 return slots.get(key);
+            }
+
+            @Mock
+            public MasterSlaveEntry getWriteEntry(int slot) {
+                return master;
             }
         }.getMockInstance();
         executor = new MockUp<CommandAsyncExecutor>() {

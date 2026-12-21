@@ -53,7 +53,9 @@ public class EqualJitterDelay implements DelayStrategy {
         long maxMs = maxDelay.toMillis();
 
         long exponentialDelayMs;
-        if (attempt >= 63 || baseMs >= maxMs) {
+        if (baseMs <= 0) {
+            exponentialDelayMs = 0;
+        } else if (attempt >= 63 || baseMs >= maxMs) {
             exponentialDelayMs = maxMs;
         } else {
             long shifted = 1L << attempt;
