@@ -196,7 +196,7 @@ cf.setVisibilityRenewal(false);
 
 The trade-off is the same as with a JMS broker: a message held by a consumer that is alive but stuck is not redelivered.
 
-Topic acknowledgements, rollbacks, renewals and the commit check carry the delivery number of the message they refer to. If the message has been delivered again since, the server ignores them. A consumer that lost a message therefore cannot acknowledge it, or return it, while another consumer processes it.
+Topic acknowledgements, rollbacks, renewals and the commit check carry the delivery number of the message they refer to. If the message has been delivered again since, the server ignores them. A consumer that lost a message therefore cannot acknowledge it, or return it, while another consumer processes it. Redisson also remembers the acknowledgement of a delivery for as long as the message was held. A repeated acknowledgement, such as Redisson's own resend of a call whose reply came late, is answered as applied and logs no warning.
 
 Queue consumers do not renew, because `RReliableQueue` cannot extend the visibility of a polled message. Queue acknowledgements also carry no delivery number: if a queue message's visibility expires and another consumer receives it, a late acknowledgement from the first consumer removes it. Set the queue's visibility above the longest processing time, including the time a transaction stays open:
 
@@ -229,7 +229,7 @@ It is still a normal `ConnectionFactory`. `createXAConnection().createXASession(
 
 Inside a global transaction, an XA session works like a transacted session. Sends are held until commit, and `JMSMessageID` is set when `send()` returns. Messages received with `receive()` or `receiveBody()` are renewed until prepare, if [visibility renewal](#visibility-renewal) is enabled, as it is by default. They are held from prepare to commit, and acknowledged at commit. A consumer closed during the transaction keeps its messages until the transaction ends. Closing the session or the connection doesn't end the transaction either: the transaction manager still completes it.
 
-Outside a global transaction, an XA session works like an `AUTO_ACKNOWLEDGE` session, except after a transaction that failed, as described below. In both cases:
+Outside a global transaction, an XA session works like an `AUTO_ACKNOWLEDGE` session. In both cases:
 
 - `getTransacted()` returns `true`, and `commit()` and `rollback()` throw `TransactionInProgressException`.
 - Creating a consumer on a queue throws `JMSException`, because `RReliableQueue` can't hold a message after prepare or check delivery numbers. Sending to a queue works. To consume from a queue, use a normal session.
@@ -237,8 +237,6 @@ Outside a global transaction, an XA session works like an `AUTO_ACKNOWLEDGE` ses
 - An asynchronous send throws `JMSException`, as on a transacted session.
 
 A `receive()` or a send that began inside a transaction doesn't fall out of it. If the transaction ends while the call is under way, the call throws `IllegalStateException`, and a message that arrived for the `receive()` is returned to its subscription at once. This happens when the transaction manager ends the transaction from another thread: Narayana does so for a transaction that timed out, so a `receive()` that waits longer than the transaction timeout throws.
-
-The application's next calls don't fall out of the transaction either. When the transaction manager ends a session's transaction with `TMFAIL`, as it does for a rollback and for a timeout, `send()`, `receive()` and `receiveBody()` on that session throw `IllegalStateException` until the next transaction starts on it. An application that hasn't noticed the timeout would otherwise publish a message at once, or receive a message that is acknowledged at once, and its commit, which fails, would undo neither. A transaction that ends with `TMSUCCESS` leaves the session free to work outside a transaction.
 
 ##### Prepare and commit
 
@@ -274,8 +272,6 @@ With Narayana, register a recovery helper for the factory:
 XARecoveryModule.getRegisteredXARecoveryModule()
         .addXAResourceRecoveryHelper(new JmsXAResourceRecoveryHelper(cf));
 ```
-
-The helper opens a connection of its own for each scan. If the factory has a client ID, which allows one open connection, give the helper a second `RedissonXAConnectionFactory` with the same Redisson client and resource name and no client ID. Otherwise a scan finds nothing while the application is connected, and the application can't connect while a scan runs.
 
 Narayana's recovery retries a two-phase commit that threw `XA_RETRY` or `XAER_RMFAIL`, and it doesn't repeat a rollback that threw `XAER_RMFAIL`; the provider's tests confirm both with Narayana 5.13. Atomikos retries a commit that threw `XA_RETRY` too, as an experiment with Atomikos 6.0 showed: by default five times, 10 seconds apart, inside `commit()`, which then returns while Atomikos goes on retrying in the background.
 
