@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -92,6 +93,13 @@ public class RedisClientConfig {
 
     private DelayStrategy reconnectionDelay = new EqualJitterDelay(Duration.ofMillis(100), Duration.ofSeconds(10));
 
+    // OFF unlike Config: a client used on its own has no command executor that relaxes timeouts
+    // and no connection manager that follows a MOVING notification
+    private MaintenanceNotificationsMode maintenanceNotifications = MaintenanceNotificationsMode.OFF;
+    private MaintenanceEndpointType maintenanceEndpointType = MaintenanceEndpointType.AUTO;
+    private int maintenanceRelaxedTimeout = 10000;
+    private BiConsumer<RedisClient, MaintenanceEvent> maintenanceListener;
+
     public RedisClientConfig() {
     }
     
@@ -142,6 +150,10 @@ public class RedisClientConfig {
         this.sslVerificationMode = config.sslVerificationMode;
         this.capabilities = config.capabilities;
         this.reconnectionDelay = config.reconnectionDelay;
+        this.maintenanceNotifications = config.maintenanceNotifications;
+        this.maintenanceEndpointType = config.maintenanceEndpointType;
+        this.maintenanceRelaxedTimeout = config.maintenanceRelaxedTimeout;
+        this.maintenanceListener = config.maintenanceListener;
     }
 
     public NettyHook getNettyHook() {
@@ -517,6 +529,39 @@ public class RedisClientConfig {
     }
     public RedisClientConfig setReconnectionDelay(DelayStrategy reconnectionDelay) {
         this.reconnectionDelay = reconnectionDelay;
+        return this;
+    }
+
+    public MaintenanceNotificationsMode getMaintenanceNotifications() {
+        return maintenanceNotifications;
+    }
+    public RedisClientConfig setMaintenanceNotifications(MaintenanceNotificationsMode maintenanceNotifications) {
+        this.maintenanceNotifications = maintenanceNotifications;
+        return this;
+    }
+
+    public MaintenanceEndpointType getMaintenanceEndpointType() {
+        return maintenanceEndpointType;
+    }
+    public RedisClientConfig setMaintenanceEndpointType(MaintenanceEndpointType maintenanceEndpointType) {
+        this.maintenanceEndpointType = maintenanceEndpointType;
+        return this;
+    }
+
+    public int getMaintenanceRelaxedTimeout() {
+        return maintenanceRelaxedTimeout;
+    }
+    public RedisClientConfig setMaintenanceRelaxedTimeout(int maintenanceRelaxedTimeout) {
+        this.maintenanceRelaxedTimeout = maintenanceRelaxedTimeout;
+        return this;
+    }
+
+    public BiConsumer<RedisClient, MaintenanceEvent> getMaintenanceListener() {
+        return maintenanceListener;
+    }
+
+    public RedisClientConfig setMaintenanceListener(BiConsumer<RedisClient, MaintenanceEvent> maintenanceListener) {
+        this.maintenanceListener = maintenanceListener;
         return this;
     }
 }

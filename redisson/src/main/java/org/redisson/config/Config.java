@@ -115,6 +115,12 @@ public class Config {
 
     private Set<ValkeyCapability> valkeyCapabilities = Collections.emptySet();
 
+    private MaintenanceNotificationsMode maintenanceNotifications = MaintenanceNotificationsMode.AUTO;
+
+    private MaintenanceEndpointType maintenanceEndpointType = MaintenanceEndpointType.AUTO;
+
+    private int maintenanceRelaxedTimeout = 10000;
+
     private NameMapper nameMapper = NameMapper.direct();
 
     private CommandMapper commandMapper = CommandMapper.direct();
@@ -196,6 +202,9 @@ public class Config {
         setLazyInitialization(oldConf.isLazyInitialization());
         setProtocol(oldConf.getProtocol());
         setValkeyCapabilities(oldConf.getValkeyCapabilities());
+        setMaintenanceNotifications(oldConf.getMaintenanceNotifications());
+        setMaintenanceEndpointType(oldConf.getMaintenanceEndpointType());
+        setMaintenanceRelaxedTimeout(oldConf.getMaintenanceRelaxedTimeout());
         setNameMapper(oldConf.getNameMapper());
         setCommandMapper(oldConf.getCommandMapper());
         setSslProvider(oldConf.getSslProvider());
@@ -1077,6 +1086,78 @@ public class Config {
      */
     public Config setValkeyCapabilities(Set<ValkeyCapability> valkeyCapabilities) {
         this.valkeyCapabilities = valkeyCapabilities;
+        return this;
+    }
+
+    public MaintenanceNotificationsMode getMaintenanceNotifications() {
+        return maintenanceNotifications;
+    }
+
+    /**
+     * Defines whether Redisson asks the server for maintenance notifications
+     * (smart client handoffs of Redis Software and Redis Cloud).
+     * <p>
+     * The server announces a maintenance shortly before it begins. While a node is under maintenance
+     * the response timeout of commands sent to it is raised to {@link #setMaintenanceRelaxedTimeout(int)}.
+     * <p>
+     * Requires Redis Cloud or Redis Software 8.0.2 or higher, 8.0.16 or higher for databases
+     * with the OSS Cluster API. Redis Open Source and Valkey don't support the notifications.
+     * <p>
+     * Requires {@link Protocol#RESP3} protocol.
+     * <p>
+     * Default value is <code>AUTO</code>
+     *
+     * @param maintenanceNotifications <code>AUTO</code> requests notifications and works without them
+     *                                 if the server doesn't support them,
+     *                                 <code>ON</code> requests notifications and fails connections
+     *                                 if the server rejects the request,
+     *                                 <code>OFF</code> doesn't request notifications
+     * @return config
+     */
+    public Config setMaintenanceNotifications(MaintenanceNotificationsMode maintenanceNotifications) {
+        this.maintenanceNotifications = maintenanceNotifications;
+        return this;
+    }
+
+    public MaintenanceEndpointType getMaintenanceEndpointType() {
+        return maintenanceEndpointType;
+    }
+
+    /**
+     * Defines the endpoint format which the server uses in MOVING maintenance notifications.
+     * <p>
+     * Default value is <code>AUTO</code>: an internal endpoint for a private or loopback server address,
+     * an external endpoint otherwise, a fully qualified domain name for TLS connections and
+     * an IP address otherwise.
+     *
+     * @param maintenanceEndpointType endpoint type
+     * @return config
+     */
+    public Config setMaintenanceEndpointType(MaintenanceEndpointType maintenanceEndpointType) {
+        this.maintenanceEndpointType = maintenanceEndpointType;
+        return this;
+    }
+
+    public int getMaintenanceRelaxedTimeout() {
+        return maintenanceRelaxedTimeout;
+    }
+
+    /**
+     * Defines the response timeout in milliseconds of a command sent to a node under maintenance.
+     * Applied only if greater than the <code>timeout</code> setting.
+     * Blocking commands keep their own timeout.
+     * <p>
+     * A node is under maintenance from a MIGRATING, FAILING_OVER or SMIGRATING notification
+     * until this timeout has passed after the matching MIGRATED, FAILED_OVER or SMIGRATED notification,
+     * and for the grace period announced by a MOVING notification.
+     * <p>
+     * Default value is <code>10000</code> milliseconds.
+     *
+     * @param maintenanceRelaxedTimeout timeout in milliseconds
+     * @return config
+     */
+    public Config setMaintenanceRelaxedTimeout(int maintenanceRelaxedTimeout) {
+        this.maintenanceRelaxedTimeout = maintenanceRelaxedTimeout;
         return this;
     }
 

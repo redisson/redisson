@@ -15,19 +15,22 @@
  */
 package org.redisson.client.handler;
 
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
-import org.redisson.client.RedisClient;
-import org.redisson.client.RedisClientConfig;
-import org.redisson.client.RedisConnection;
-import org.redisson.client.RedisRetryException;
+import org.redisson.client.*;
 import org.redisson.client.protocol.QueueCommand;
 import org.redisson.client.protocol.RedisCommands;
+import org.redisson.config.MaintenanceEndpointType;
+import org.redisson.config.MaintenanceNotificationsMode;
 import org.redisson.config.Protocol;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -65,7 +68,7 @@ public abstract class BaseConnectionHandler<C extends RedisConnection> extends C
     public void channelActive(ChannelHandlerContext ctx) {
         RedisClientConfig config = redisClient.getConfig();
         CompletableFuture<Void> future = authWithCredential()
-                .thenCompose(ignored -> initializeConnection(config));
+                .thenCompose(ignored -> initializeConnection(config, ctx.channel()));
 
         future.whenComplete((res, e) -> {
             if (e != null) {
@@ -88,7 +91,7 @@ public abstract class BaseConnectionHandler<C extends RedisConnection> extends C
         });
     }
 
-    private CompletableFuture<Void> initializeConnection(RedisClientConfig config) {
+    private CompletableFuture<Void> initializeConnection(RedisClientConfig config, Channel channel) {
         List<CompletableFuture<?>> futures = new ArrayList<>(5);
 
         if (config.getProtocol() == Protocol.RESP3) {
@@ -111,6 +114,24 @@ public abstract class BaseConnectionHandler<C extends RedisConnection> extends C
         if (config.isReadOnly()) {
             CompletionStage<Object> future = connection.async(RedisCommands.READONLY);
             futures.add(future.toCompletableFuture());
+        }
+        if (config.getProtocol() == Protocol.RESP3
+                && config.getMaintenanceNotifications() != MaintenanceNotificationsMode.OFF
+                    && !(connection instanceof RedisPubSubConnection)) {
+            MaintenanceEndpointType endpointType = config.getMaintenanceEndpointType();
+            if (endpointType == MaintenanceEndpointType.AUTO) {
+                endpointType = resolveEndpointType(channel.remoteAddress(), config.getAddress().isSsl());
+            }
+            CompletableFuture<Object> future = connection.async(RedisCommands.CLIENT_MAINT_NOTIFICATIONS,
+                                                    "ON", "moving-endpoint-type", endpointType.getValue())
+                                                    .toCompletableFuture();
+            if (config.getMaintenanceNotifications() == MaintenanceNotificationsMode.AUTO) {
+                future = future.exceptionally(e -> {
+                    log.debug("Maintenance notifications aren't enabled for channel: {}", channel, e);
+                    return null;
+                });
+            }
+            futures.add(future);
         }
         if (config.getPingConnectionInterval() > 0) {
             CompletionStage<Object> future = connection.async(RedisCommands.PING);
@@ -191,6 +212,30 @@ public abstract class BaseConnectionHandler<C extends RedisConnection> extends C
         } catch (CancellationException ex1) {
             return ex1;
         }
+    }
+
+    static MaintenanceEndpointType resolveEndpointType(SocketAddress remoteAddress, boolean ssl) {
+        boolean internal = false;
+        if (remoteAddress instanceof InetSocketAddress
+                && ((InetSocketAddress) remoteAddress).getAddress() != null) {
+            InetAddress address = ((InetSocketAddress) remoteAddress).getAddress();
+            // the IPv6 unique local range fc00::/7 has no InetAddress method
+            internal = address.isLoopbackAddress()
+                        || address.isLinkLocalAddress()
+                        || address.isSiteLocalAddress()
+                        || (address instanceof Inet6Address && (address.getAddress()[0] & 0xfe) == 0xfc);
+        }
+
+        if (internal) {
+            if (ssl) {
+                return MaintenanceEndpointType.INTERNAL_FQDN;
+            }
+            return MaintenanceEndpointType.INTERNAL_IP;
+        }
+        if (ssl) {
+            return MaintenanceEndpointType.EXTERNAL_FQDN;
+        }
+        return MaintenanceEndpointType.EXTERNAL_IP;
     }
 
     private static boolean isClosed(ChannelHandlerContext ctx, RedisConnection connection) {

@@ -39,6 +39,7 @@ import org.redisson.client.*;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.*;
 import org.redisson.client.protocol.decoder.MultiDecoder;
+import org.redisson.client.protocol.decoder.ObjectListReplayDecoder;
 import org.redisson.misc.LogHelper;
 import org.redisson.misc.RedisURI;
 import org.slf4j.Logger;
@@ -47,7 +48,10 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -63,6 +67,8 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     private static final char CR = '\r';
     private static final char LF = '\n';
     private static final char ZERO = '0';
+
+    private static final RedisCommand<List<Object>> PUSH = new RedisCommand<>("PUSH", new ObjectListReplayDecoder<>());
     
     final String scheme;
 
@@ -81,7 +87,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
     @Override
     protected final void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
         if (isPushMessage(in)) {
-            skipDecode(in);
+            decodePush(ctx.channel(), in);
             return;
         }
 
@@ -97,7 +103,7 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         
         if (data == null) {
             while (in.writerIndex() > in.readerIndex()) {
-                // leave it to the next call, which skips it
+                // leave it to the next call, which decodes it as a push
                 if (isPushMessage(in)) {
                     return;
                 }
@@ -125,7 +131,17 @@ public class CommandDecoder extends ReplayingDecoder<State> {
                 endIndex = skipCommand(in);
             }
             if (data.isExecuted()) {
-                in.readerIndex(endIndex);
+                if (data instanceof CommandsData) {
+                    while (in.readerIndex() < endIndex) {
+                        if (isPushMessage(in)) {
+                            decodePush(ctx.channel(), in);
+                        } else {
+                            skipDecode(in);
+                        }
+                    }
+                } else {
+                    in.readerIndex(endIndex);
+                }
                 sendNext(ctx.channel());
                 return;
             }
@@ -229,6 +245,36 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         while (isPushMessage(in)) {
             skipDecode(in);
         }
+    }
+
+    private void decodePush(Channel channel, ByteBuf in) throws Exception {
+        int endIndex = skipCommand(in);
+        CompletableFuture<List<Object>> promise = new CompletableFuture<>();
+        CommandData<List<Object>, List<Object>> push = new CommandData<>(promise, StringCodec.INSTANCE, PUSH, new Object[0]);
+        try {
+            decode(in, (CommandData<Object, Object>) (QueueCommand) push, null, channel, false, null, 0, new State());
+        } catch (Exception e) {
+            in.readerIndex(endIndex);
+            log.error("Unable to decode push message. channel: {}", channel, e);
+            return;
+        }
+        if (!push.isSuccess()) {
+            log.error("Unable to decode push message. channel: {}", channel, push.cause());
+            return;
+        }
+
+        List<Object> parts = promise.getNow(null);
+        if (log.isTraceEnabled()) {
+            log.trace("push message: {}, channel: {}", parts, channel);
+        }
+
+        RedisConnection connection = RedisConnection.getFrom(channel);
+        MaintenanceEvent event = MaintenanceEvent.parse(parts);
+        if (event == null || connection == null) {
+            log.debug("Push message ignored: {}, channel: {}", parts, channel);
+            return;
+        }
+        connection.getRedisClient().onMaintenanceEvent(event);
     }
 
     private void decode(ChannelHandlerContext ctx, ByteBuf in, QueueCommand data, int endIndex, State state) throws Exception {
@@ -342,8 +388,10 @@ public class CommandDecoder extends ReplayingDecoder<State> {
         for (int i = 0; i < commands.size(); i = nextReplyIndex(commandBatch, repliesOff, i)) {
             CommandData<Object, Object> commandData = null;
 
-            // a push message between two replies of the batch answers no command
-            skipPushMessages(in);
+            // A push message between two replies of the batch answers no command
+            while (isPushMessage(in)) {
+                decodePush(channel, in);
+            }
 
             int endIndex = skipCommand(in);
             try {
