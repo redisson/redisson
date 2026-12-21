@@ -98,12 +98,12 @@ public final class RedisURI {
                 if (details.length == 1) {
                     // According to RFC 1738 section 3.1, the password can be omitted.
                     // However, Redis CLI extends this URL semantic and uses the single auth component as password
-                    password = URLDecoder.decode(details[0], StandardCharsets.UTF_8.toString());
+                    password = decode(details[0]);
                 } else if (details.length == 2) {
                     if (!details[0].isEmpty()) {
-                        username = URLDecoder.decode(details[0], StandardCharsets.UTF_8.toString());
+                        username = decode(details[0]);
                     }
-                    password = URLDecoder.decode(details[1], StandardCharsets.UTF_8.toString());
+                    password = decode(details[1]);
                 }
             }
             if (url.getHost().isEmpty()) {
@@ -116,6 +116,12 @@ public final class RedisURI {
             throw new IllegalArgumentException(e);
         }
         this.hashCode = Objects.hash(isSsl(), host, port);
+    }
+
+    private static String decode(String value) throws UnsupportedEncodingException {
+        // URLDecoder implements form decoding and turns '+' into a space,
+        // but userinfo is only percent-encoded, so '+' must stay literal.
+        return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.toString());
     }
 
     private String parseUrl(String uri) {

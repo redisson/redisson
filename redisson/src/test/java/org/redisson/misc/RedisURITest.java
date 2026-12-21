@@ -98,4 +98,19 @@ public class RedisURITest {
         assertThat(uri.getPort()).isEqualTo(6379);
     }
 
+    @Test
+    public void testPlusInCredentials() {
+        RedisURI uri1 = new RedisURI("redis://abc+def==@localhost:6379");
+        assertThat(uri1.getUsername()).isNull();
+        assertThat(uri1.getPassword()).isEqualTo("abc+def==");
+
+        RedisURI uri2 = new RedisURI("redis://us+er:pa+ss@localhost:6379");
+        assertThat(uri2.getUsername()).isEqualTo("us+er");
+        assertThat(uri2.getPassword()).isEqualTo("pa+ss");
+
+        RedisURI uri3 = new RedisURI("redis://user:pa%2Bss%20word%40@localhost:6379");
+        assertThat(uri3.getUsername()).isEqualTo("user");
+        assertThat(uri3.getPassword()).isEqualTo("pa+ss word@");
+    }
+
 }
