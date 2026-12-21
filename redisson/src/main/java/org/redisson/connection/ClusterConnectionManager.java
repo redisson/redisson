@@ -677,11 +677,15 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
 
     private CompletableFuture<Set<RedisURI>> addRemoveSlaves(MasterSlaveEntry entry, ClusterPartition currentPart, ClusterPartition newPart) {
         Set<RedisURI> removedSlaves = new HashSet<>(currentPart.getSlaveAddresses());
+        // a failed slave isn't always in the slave list, e.g. if it's listed as failed again after its removal.
+        // It would be unfrozen on every scan if it stayed after the cluster doesn't list it anymore.
+        removedSlaves.addAll(currentPart.getFailedSlaveAddresses());
         removedSlaves.removeAll(newPart.getSlaveAddresses());
 
         if (!removedSlaves.isEmpty()) {
-            log.info("removed slaves detected for master {}. current slaves {} last slaves {}",
-                    currentPart.getMasterAddress(), currentPart.getSlaveAddresses(), newPart.getSlaveAddresses());
+            log.info("removed slaves detected for master {}. current slaves {} current failed slaves {} last slaves {}",
+                    currentPart.getMasterAddress(), currentPart.getSlaveAddresses(), currentPart.getFailedSlaveAddresses(),
+                    newPart.getSlaveAddresses());
         }
 
         for (RedisURI uri : removedSlaves) {
