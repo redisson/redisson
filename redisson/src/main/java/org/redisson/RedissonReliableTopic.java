@@ -199,16 +199,7 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
                 // pendingRange, so stale pending ids cannot block polling.
                 return readFuture.thenCompose(newEntries ->
                         stream.pendingRangeAsync(id, StreamMessageId.MIN, StreamMessageId.MAX, 100)
-                                .thenApply(pending -> {
-                                    Map<StreamMessageId, Map<String, Object>> merged = new LinkedHashMap<>();
-                                    pending.forEach((entryId, value) -> {
-                                        if (!newEntries.containsKey(entryId)) {
-                                            merged.put(entryId, value);
-                                        }
-                                    });
-                                    merged.putAll(newEntries);
-                                    return merged;
-                                }));
+                                .thenApply(pending -> mergePendingAndNew(pending, newEntries)));
             }
             return CompletableFuture.completedFuture(r);
         });
@@ -325,6 +316,21 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
             });
 
         });
+    }
+
+    // Pending entries first (oldest), then the newly read ones; an entry
+    // present in both keeps its position from the new-entries map.
+    private static Map<StreamMessageId, Map<String, Object>> mergePendingAndNew(
+            Map<StreamMessageId, Map<String, Object>> pending,
+            Map<StreamMessageId, Map<String, Object>> newEntries) {
+        Map<StreamMessageId, Map<String, Object>> merged = new LinkedHashMap<>();
+        pending.forEach((entryId, value) -> {
+            if (!newEntries.containsKey(entryId)) {
+                merged.put(entryId, value);
+            }
+        });
+        merged.putAll(newEntries);
+        return merged;
     }
 
     private void ack(String id, StreamMessageId entryId, long subscriptionEpoch) {
