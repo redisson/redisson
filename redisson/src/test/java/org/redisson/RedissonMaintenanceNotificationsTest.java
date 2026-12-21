@@ -386,6 +386,47 @@ class RedissonMaintenanceNotificationsTest {
     }
 
     @Test
+    void testSlotMigrationChecksClusterState() throws Exception {
+        FakeRedis server = server(new ConcurrentHashMap<>());
+        String node = "127.0.0.1:" + server.port();
+        server.clusterNodes = "0000000000000000000000000000000000000001 " + node + "@" + (server.port() + 10000)
+                + " myself,master - 0 0 1 connected 0-16383\n";
+        Config config = new Config();
+        config.setProtocol(Protocol.RESP3);
+        config.useClusterServers()
+                .addNodeAddress(server.address())
+                .setScanInterval(60000)
+                .setMasterConnectionMinimumIdleSize(2)
+                .setSubscriptionConnectionMinimumIdleSize(1)
+                .setSubscriptionConnectionPoolSize(1);
+        RedissonClient redisson = redisson(config);
+        long checks = server.count("CLUSTER", "NODES");
+
+        // each connection gets a copy, one check follows instead of waiting for the scan interval
+        server.push("SMIGRATED", 1L, Collections.singletonList(Arrays.asList(node, node, "0-100")));
+        await().atMost(Duration.ofSeconds(5)).until(() -> server.count("CLUSTER", "NODES") == checks + 1);
+        // a copy that comes after the check, like one from a slow connection
+        server.push("SMIGRATED", 1L, Collections.singletonList(Arrays.asList(node, node, "0-100")));
+        Thread.sleep(500);
+        assertThat(server.count("CLUSTER", "NODES")).isEqualTo(checks + 1);
+
+        // another migration, another check
+        server.push("SMIGRATED", 2L, Collections.singletonList(Arrays.asList(node, node, "101-200")));
+        await().atMost(Duration.ofSeconds(5)).until(() -> server.count("CLUSTER", "NODES") == checks + 2);
+
+        // MOVING only relaxes the timeouts in cluster mode: the topology discovery follows the node
+        RedisClient client = master(redisson);
+        server.push("MOVING", 3L, 1L, "127.0.0.1:1");
+        await().atMost(Duration.ofSeconds(5)).until(client::isMaintenanceInProgress);
+        Thread.sleep(700);
+        assertThat(master(redisson)).isSameAs(client);
+
+        RBucket<String> bucket = redisson.getBucket("key", StringCodec.INSTANCE);
+        bucket.set("value");
+        assertThat(bucket.get()).isEqualTo("value");
+    }
+
+    @Test
     void testDnsChangeAfterMoving() throws Exception {
         Map<String, String> store = new ConcurrentHashMap<>();
         FakeRedis oldNode = server(store, "127.0.0.1", 0);
@@ -803,6 +844,8 @@ class RedissonMaintenanceNotificationsTest {
         // HELLO is answered after the delay in milliseconds, or the connection is closed then
         volatile long helloDelay;
         volatile boolean helloFails;
+        // reply to CLUSTER NODES
+        volatile String clusterNodes;
 
         FakeRedis(Map<String, String> store) throws IOException {
             this(store, InetAddress.getLoopbackAddress(), 0);
@@ -991,6 +1034,9 @@ class RedissonMaintenanceNotificationsTest {
                     case "EVAL":
                     case "EVALSHA":
                         write("_\r\n");
+                        break;
+                    case "CLUSTER":
+                        write(bulk(clusterNodes));
                         break;
                     case "PUBSUB":
                         if ("NUMPAT".equalsIgnoreCase(command.get(1))) {

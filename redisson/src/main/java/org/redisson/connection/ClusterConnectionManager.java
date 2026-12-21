@@ -55,6 +55,8 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
     private final Map<RedisURI, ClusterPartition> lastUri2Partition = new ConcurrentHashMap<>();
 
     private volatile Timeout monitorFuture;
+
+    private final AtomicReference<MaintenanceEvent> lastSlotMigration = new AtomicReference<>();
     
     private volatile RedisURI lastClusterNode;
     
@@ -227,7 +229,7 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
             }
         }
 
-        scheduleClusterChangeCheck(cfg);
+        scheduleClusterChangeCheck(cfg, cfg.getScanInterval());
     }
 
     @Override
@@ -358,6 +360,25 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
         result.setReadOnly(type == NodeType.SLAVE && config.getReadMode() != ReadMode.MASTER);
         return result;
     }
+
+    @Override
+    protected void onMaintenanceEvent(RedisClient client, MaintenanceEvent event) {
+        if (event.getType() != MaintenanceEvent.Type.SMIGRATED
+                || serviceManager.isShuttingDown()) {
+            return;
+        }
+
+        MaintenanceEvent last = lastSlotMigration.get();
+        if (event.equals(last) || !lastSlotMigration.compareAndSet(last, event)) {
+            return;
+        }
+
+        Timeout pending = monitorFuture;
+        if (pending != null && pending.cancel()) {
+            log.info("Slots migrated, checking cluster state: {}", event);
+            scheduleClusterChangeCheck(cfg, 0);
+        }
+    }
     
     private CompletionStage<Void> addMasterEntry(ClusterPartition partition, ClusterServersConfig cfg) {
         return buildMasterEntry(partition, cfg).thenAccept(entry -> registerMasterEntry(entry, partition));
@@ -449,7 +470,7 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
         }
     }
 
-    private void scheduleClusterChangeCheck(ClusterServersConfig cfg) {
+    private void scheduleClusterChangeCheck(ClusterServersConfig cfg, long delay) {
         monitorFuture = serviceManager.newTimeout(t -> {
             if (configEndpointHostName != null) {
                 String address = cfg.getNodeAddresses().iterator().next();
@@ -491,7 +512,7 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
 
                 checkClusterState(cfg, nodesIterator, lastException, nodes);
             }
-        }, cfg.getScanInterval(), TimeUnit.MILLISECONDS);
+        }, delay, TimeUnit.MILLISECONDS);
     }
 
     private void checkClusterState(ClusterServersConfig cfg, Iterator<RedisURI> iterator, AtomicReference<Throwable> lastException, List<RedisURI> allNodes) {
@@ -499,7 +520,7 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
             if (lastException.get() != null) {
                 log.error("Can't update cluster state using nodes: {}. A new attempt will be made.", allNodes, lastException.getAndSet(null));
             }
-            scheduleClusterChangeCheck(cfg);
+            scheduleClusterChangeCheck(cfg, cfg.getScanInterval());
             return;
         }
         if (serviceManager.isShuttingDown()) {
@@ -584,12 +605,12 @@ public class ClusterConnectionManager extends MasterSlaveConnectionManager {
                                 log.error(ex.getMessage(), ex);
                             }
 
-                            scheduleClusterChangeCheck(cfg);
+                            scheduleClusterChangeCheck(cfg, cfg.getScanInterval());
                         });
                 return null;
         }).exceptionally(ex -> {
                 log.error("Unable to update cluster state", ex);
-                scheduleClusterChangeCheck(cfg);
+                scheduleClusterChangeCheck(cfg, cfg.getScanInterval());
                 return null;
         });
     }

@@ -104,7 +104,7 @@ With the default `maintenanceNotifications` setting `AUTO`, Redisson sends `CLIE
 Redisson reacts to the notifications as follows:
 
 - `MIGRATING`, `FAILING_OVER`, `SMIGRATING` - the node is under maintenance. The response timeout of non-blocking commands sent to it is raised to `maintenanceRelaxedTimeout`, also for commands already waiting for a reply. If the closing notification doesn't arrive, the maintenance ends after 60 seconds.
-- `MIGRATED`, `FAILED_OVER`, `SMIGRATED` - the maintenance ends after one more `maintenanceRelaxedTimeout`.
+- `MIGRATED`, `FAILED_OVER`, `SMIGRATED` - the maintenance ends after one more `maintenanceRelaxedTimeout`. In cluster mode `SMIGRATED` starts a cluster state check at once instead of waiting for `scanInterval`.
 - `MOVING` - the node is under maintenance for the announced grace period. In single server mode Redisson moves to the announced endpoint: it connects to the new endpoint and sends all new commands there, while the commands already sent to the old endpoint get their replies. If the new endpoint doesn't accept the connections, Redisson tries again every second until the grace period ends. The old connections are closed when the grace period ends. Pub/sub subscriptions move to the new endpoint at once. The new endpoint is under maintenance for the rest of the grace period too. With the `NONE` endpoint type the notification names no endpoint: Redisson connects to the configured address again after half of the grace period, also if the address is the same, as it is behind a load balancer. In other modes the topology discovery follows the move.
 
 !!! note
