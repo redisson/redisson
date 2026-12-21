@@ -156,7 +156,7 @@ public class RedissonBlockingQueue<V> extends RedissonQueue<V> implements RBlock
     public RFuture<Map<String, List<V>>> pollFirstFromAnyAsync(Duration duration, int count, String... queueNames) {
         List<String> mappedNames = map(queueNames);
         List<Object> params = new ArrayList<>();
-        params.add(toSeconds(duration.getSeconds(), TimeUnit.SECONDS));
+        params.add(toTimeoutSeconds(duration));
         params.add(queueNames.length + 1);
         params.add(getRawName());
         params.addAll(mappedNames);
@@ -175,7 +175,7 @@ public class RedissonBlockingQueue<V> extends RedissonQueue<V> implements RBlock
     public RFuture<Map<String, List<V>>> pollLastFromAnyAsync(Duration duration, int count, String... queueNames) {
         List<String> mappedNames = map(queueNames);
         List<Object> params = new ArrayList<>();
-        params.add(toSeconds(duration.getSeconds(), TimeUnit.SECONDS));
+        params.add(toTimeoutSeconds(duration));
         params.add(queueNames.length + 1);
         params.add(getRawName());
         params.addAll(mappedNames);

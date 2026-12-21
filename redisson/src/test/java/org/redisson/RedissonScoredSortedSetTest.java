@@ -858,6 +858,58 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
     }
 
     @Test
+    public void testShortPollDuration() {
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("simple");
+        Duration timeout = Duration.ofMillis(500);
+
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollFirst(timeout)).isNull();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollLast(timeout)).isNull();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollFirst(timeout, 2)).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollLast(timeout, 2)).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollFirstEntries(timeout, 2)).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollLastEntries(timeout, 2)).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollFirstFromAny(timeout, 2, "simple2")).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollLastFromAny(timeout, 2, "simple2")).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollFirstEntriesFromAny(timeout, 2, "simple2")).isEmpty();
+        });
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollLastEntriesFromAny(timeout, 2, "simple2")).isEmpty();
+        });
+
+        // less than 1 millisecond
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThat(set.pollFirst(Duration.ofNanos(1))).isNull();
+        });
+    }
+
+    @Test
+    public void testNegativePollDuration() {
+        RScoredSortedSet<String> set = redisson.getScoredSortedSet("simple");
+
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            assertThatThrownBy(() -> set.pollFirst(Duration.ofMillis(-500)))
+                    .isInstanceOf(RedisException.class);
+        });
+    }
+
+    @Test
     public void testPollLastTimeoutCount() {
         RScoredSortedSet<String> set = redisson.getScoredSortedSet("simple");
         assertThat(set.pollFirst(1, TimeUnit.SECONDS)).isNull();
