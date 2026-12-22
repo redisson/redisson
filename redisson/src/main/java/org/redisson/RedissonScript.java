@@ -349,7 +349,13 @@ public class RedissonScript implements RScript {
             return new CompletableFutureWrapper<>(rr);
         }
 
-        List<CompletableFuture<R>> futures = commandExecutor.readAllAsync(codec, returnType.getCommand(), args.toArray());
+        RedisCommand command = new RedisCommand(returnType.getCommand(), "EVALSHA");
+        List<CompletableFuture<R>> futures;
+        if (mode == Mode.READ_ONLY) {
+            futures = commandExecutor.readAllAsync(codec, command, args.toArray());
+        } else {
+            futures = commandExecutor.writeAllAsync(codec, command, args.toArray());
+        }
         CompletableFuture<Void> r = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
         CompletableFuture<R> res = r.thenApply(v -> {
             List<R> l = futures.stream().map(f -> f.join()).collect(Collectors.toList());

@@ -10,6 +10,9 @@ import org.redisson.client.RedisNoScriptException;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.config.CommandMapper;
 import org.redisson.config.Config;
+import org.redisson.config.ReadMode;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -255,5 +258,44 @@ public class RedissonScriptTest extends RedisDockerTest {
         Assertions.assertEquals("bar", r1.toCompletableFuture().join());
     }
 
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    public void testEvalShaResultMapping(Mode mode) {
+        RScript script = redisson.getScript(StringCodec.INSTANCE);
+        String sha = script.scriptLoad("return ARGV[1]");
+
+        String res = script.evalSha(mode, sha, RScript.ReturnType.VALUE,
+                values -> String.join(",", values), "a");
+        assertThat(res).isEqualTo("a");
+    }
+
+    @Test
+    public void testEvalShaResultMappingWritesOnMaster() throws Exception {
+        try (Network network = Network.newNetwork();
+             GenericContainer<?> master = createContainer().withNetwork(network).withNetworkAliases("master");
+             GenericContainer<?> slave = createContainer("--replicaof", "master", "6379").withNetwork(network)) {
+            master.start();
+            slave.start();
+
+            Config config = new Config();
+            config.useMasterSlaveServers()
+                    .setMasterAddress("redis://" + master.getHost() + ":" + master.getFirstMappedPort())
+                    .addSlaveAddress("redis://" + slave.getHost() + ":" + slave.getFirstMappedPort())
+                    .setReadMode(ReadMode.SLAVE);
+            RedissonClient client = Redisson.create(config);
+            try {
+                RScript script = client.getScript(StringCodec.INSTANCE);
+                String sha = script.scriptLoad("redis.call('set', 'written', ARGV[1]); return ARGV[1]");
+
+                // a replica rejects the write of the script
+                String res = script.evalSha(Mode.READ_WRITE, sha, RScript.ReturnType.VALUE,
+                        values -> String.join(",", values), "a");
+                assertThat(res).isEqualTo("a");
+                assertThat(master.execInContainer("redis-cli", "GET", "written").getStdout().trim()).isEqualTo("a");
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
 
 }
