@@ -126,6 +126,40 @@ public class RedissonScriptTest extends RedisDockerTest {
     }
 
     @Test
+    public void testEvalResultMappingWithArgument() {
+        testInCluster(redissonClient -> {
+            RScript script = redissonClient.getScript(StringCodec.INSTANCE);
+            String sha = script.scriptLoad("return ARGV[1]");
+            // all nodes get the same buffer with the argument, and each node releases it. One call isn't enough:
+            // a call fails only if the buffer is released before the last node has got the command
+            for (int i = 0; i < 20; i++) {
+                for (RScript.Mode mode : RScript.Mode.values()) {
+                    String res = script.eval(mode, "return ARGV[1]", RScript.ReturnType.VALUE,
+                            values -> String.join(",", values), "value");
+                    assertThat(res).isEqualTo("value,value,value");
+                }
+                String res = script.evalSha(RScript.Mode.READ_ONLY, sha, RScript.ReturnType.VALUE,
+                        values -> String.join(",", values), "value");
+                assertThat(res).isEqualTo("value,value,value");
+            }
+        });
+    }
+
+    @Test
+    public void testEvalResultMappingInBatch() {
+        testInCluster(redissonClient -> {
+            // a batch replaces the script of each EVAL command with its digest
+            for (RScript.Mode mode : RScript.Mode.values()) {
+                RBatch batch = redissonClient.createBatch();
+                RFuture<String> res = batch.getScript(StringCodec.INSTANCE).evalAsync(mode, "return ARGV[1]",
+                        RScript.ReturnType.VALUE, values -> String.join(",", values), "value");
+                batch.execute();
+                assertThat(res.toCompletableFuture().join()).isEqualTo("value,value,value");
+            }
+        });
+    }
+
+    @Test
     public void testScriptEncoding() {
         RScript script = redisson.getScript();
         String value = "test";

@@ -331,19 +331,27 @@ public class CommandAsyncService implements CommandAsyncExecutor {
     @Override
     public <R> List<CompletableFuture<R>> writeAllAsync(Codec codec, RedisCommand<?> command, Object... params) {
         List<CompletableFuture<R>> futures = connectionManager.getEntrySet().stream().map(e -> {
+            // a command releases the buffers in its parameters, and a batch replaces the script of EVAL in them
+            Object[] nodeParams = params.clone();
+            retain(nodeParams);
             RFuture<R> f = async(false, new NodeSource(e),
-                    codec, command, params, true, false);
+                    codec, command, nodeParams, true, false);
             return f.toCompletableFuture();
         }).collect(Collectors.toList());
+        free(params);
         return futures;
     }
 
     @Override
     public <R> List<CompletableFuture<R>> readAllAsync(Codec codec, RedisCommand<?> command, Object... params) {
         List<CompletableFuture<R>> futures = connectionManager.getEntrySet().stream().map(e -> {
-            RFuture<R> f = async(true, new NodeSource(e), codec, command, params, true, false);
+            // a command releases the buffers in its parameters, and a batch replaces the script of EVAL in them
+            Object[] nodeParams = params.clone();
+            retain(nodeParams);
+            RFuture<R> f = async(true, new NodeSource(e), codec, command, nodeParams, true, false);
             return f.toCompletableFuture();
         }).collect(Collectors.toList());
+        free(params);
         return futures;
     }
 
@@ -843,6 +851,12 @@ public class CommandAsyncService implements CommandAsyncExecutor {
                                                             ignoreRedirect, connectionManager, objectBuilder, referenceType, noRetry,
                                                             retryAttempts, retryDelay, responseTimeout, trackChanges, readMode);
         executor.execute();
+    }
+
+    private void retain(Object[] params) {
+        for (Object obj : params) {
+            ReferenceCountUtil.retain(obj);
+        }
     }
 
     private void free(Object[] params) {
