@@ -286,11 +286,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * otherwise returns <code>true</code>.
      *
      * @param key map key
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>maxIdleTime</code> and <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> removes the entry.
      *
      * @return returns <code>false</code> if entry already expired or doesn't exist,
      *         otherwise returns <code>true</code>.
@@ -322,11 +319,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * otherwise returns <code>true</code>.
      *
      * @param key map key
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>maxIdleTime</code> and <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> removes the entry if it has no time to live.
      *
      * @return returns <code>false</code> if entry already has expiration time or doesn't exist,
      *         otherwise returns <code>true</code>.
@@ -358,11 +352,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * otherwise returns <code>true</code>.
      *
      * @param key map key
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> doesn't change the entry.
      *
      * @return returns <code>false</code> if entry already has expiration time or doesn't exist,
      *         otherwise returns <code>true</code>.
@@ -393,11 +384,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * otherwise returns <code>true</code>.
      *
      * @param key map key
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> removes the entry.
      *
      * @return returns <code>false</code> if entry already has expiration time or doesn't exist,
      *         otherwise returns <code>true</code>.
@@ -427,11 +415,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * Returns amount of updated entries.
      *
      * @param keys map keys
-     * @param ttl time to live for key\value entries.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>ttl</code> params are equal to <code>0</code>
-     * then entries are stored infinitely.
+     * @param ttl time to live for key\value entries, not negative.
+     *              <code>0</code> removes the entries.
      *
      * @return amount of updated entries.
      */
@@ -459,11 +444,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * Returns amount of updated entries.
      *
      * @param keys map keys
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> removes the entries which have no time to live.
      *
      * @return amount of updated entries.
      */
@@ -491,11 +473,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * Returns amount of updated entries.
      *
      * @param keys map keys
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> doesn't change the entries.
      *
      * @return amount of updated entries.
      */
@@ -522,11 +501,8 @@ public interface RMapCacheNativeAsync<K, V> extends RMapAsync<K, V> {
      * Returns amount of updated entries.
      *
      * @param keys map keys
-     * @param ttl time to live for key\value entry.
-     *              If <code>0</code> then time to live doesn't affect entry expiration.
-     * <p>
-     * if <code>ttl</code> params are equal to <code>0</code>
-     * then entry stores infinitely.
+     * @param ttl time to live for key\value entry, not negative.
+     *              <code>0</code> removes the entries.
      *
      * @return amount of updated entries.
      */

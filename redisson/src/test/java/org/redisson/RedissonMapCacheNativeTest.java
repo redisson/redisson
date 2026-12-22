@@ -81,6 +81,50 @@ public class RedissonMapCacheNativeTest extends BaseMapTest {
     }
 
     @Test
+    public void testExpireEntryZeroTTL() {
+        RMapCacheNative<String, String> map = redisson.getMapCacheNative("map");
+        map.put("noTTL", "value");
+        map.put("withTTL", "value", Duration.ofMinutes(1));
+
+        assertThat(map.expireEntryIfGreater("noTTL", Duration.ZERO)).isFalse();
+        assertThat(map.expireEntryIfGreater("withTTL", Duration.ZERO)).isFalse();
+        assertThat(map.expireEntryIfNotSet("withTTL", Duration.ZERO)).isFalse();
+        assertThat(map.readAllMap().keySet()).containsExactlyInAnyOrder("noTTL", "withTTL");
+
+        assertThat(map.expireEntryIfNotSet("noTTL", Duration.ZERO)).isTrue();
+        assertThat(map.expireEntryIfLess("withTTL", Duration.ZERO)).isTrue();
+        assertThat(map.isEmpty()).isTrue();
+
+        map.put("noTTL", "value");
+        map.put("withTTL", "value", Duration.ofMinutes(1));
+        assertThat(map.expireEntryIfLess("noTTL", Duration.ZERO)).isTrue();
+        assertThat(map.expireEntry("withTTL", Duration.ZERO)).isTrue();
+        assertThat(map.isEmpty()).isTrue();
+    }
+
+    @Test
+    public void testExpireEntriesZeroTTL() {
+        RMapCacheNative<String, String> map = redisson.getMapCacheNative("map");
+        Set<String> keys = new HashSet<>(Arrays.asList("noTTL", "withTTL"));
+        map.put("noTTL", "value");
+        map.put("withTTL", "value", Duration.ofMinutes(1));
+
+        assertThat(map.expireEntriesIfGreater(keys, Duration.ZERO)).isZero();
+        assertThat(map.readAllMap().keySet()).containsExactlyInAnyOrder("noTTL", "withTTL");
+
+        assertThat(map.expireEntriesIfNotSet(keys, Duration.ZERO)).isEqualTo(1);
+        assertThat(map.readAllMap().keySet()).containsExactly("withTTL");
+
+        assertThat(map.expireEntriesIfLess(keys, Duration.ZERO)).isEqualTo(1);
+        assertThat(map.isEmpty()).isTrue();
+
+        map.put("noTTL", "value");
+        map.put("withTTL", "value", Duration.ofMinutes(1));
+        assertThat(map.expireEntries(keys, Duration.ZERO)).isEqualTo(2);
+        assertThat(map.isEmpty()).isTrue();
+    }
+
+    @Test
     public void testFastPutExpiration() throws Exception {
         RMapCacheNative<String, Object> mapCache = redisson.getMapCacheNative("testFastPutExpiration");
         mapCache.fastPut("k1", "v1", Duration.ofSeconds(1));
