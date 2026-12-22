@@ -205,6 +205,10 @@ public class RedissonCache implements Cache {
 
                             return valueLoader.get()
                                     .thenCompose(lv -> {
+                                        if (!allowNullValues && lv == null) {
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+
                                         Object sv = toStoreValue(lv);
                                         RFuture<Boolean> f;
                                         if (mapCache != null) {
