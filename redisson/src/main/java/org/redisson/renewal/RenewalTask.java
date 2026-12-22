@@ -214,6 +214,15 @@ abstract class RenewalTask implements TimerTask {
         return result;
     }
 
+    final <T> CompletionStage<T> trackSingleOwnerFailure(CompletionStage<T> future,
+                                                          Map<String, Tuple<Long, String>> failedLocks) {
+        Map<String, List<Tuple<Long, String>>> name2owners = new HashMap<>(failedLocks.size());
+        for (Map.Entry<String, Tuple<Long, String>> failedLock : failedLocks.entrySet()) {
+            name2owners.put(failedLock.getKey(), Collections.singletonList(failedLock.getValue()));
+        }
+        return trackFailure(future, name2owners);
+    }
+
     private RenewalFailureException getRenewalFailure(Throwable cause) {
         Throwable unwrappedCause = unwrap(cause);
         if (unwrappedCause instanceof RenewalFailureException) {

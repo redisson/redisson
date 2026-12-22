@@ -42,7 +42,7 @@ public class FastMultilockTask extends LockTask {
     }
 
     private ChunkExecution<Boolean> buildChunk(Iterator<String> iter, int chunkSize) {
-        Map<String, List<Tuple<Long, String>>> name2owners = new HashMap<>();
+        Map<String, Tuple<Long, String>> name2owner = new HashMap<>();
         List<Object> args = new ArrayList<>();
         args.add(internalLockLeaseTime);
         args.add(System.currentTimeMillis());
@@ -66,7 +66,7 @@ public class FastMultilockTask extends LockTask {
             keys.add(key);
             args.add(entry.getLockName(threadId));
             args.addAll(entry.getFields());
-            name2owners.put(key, Collections.singletonList(new Tuple<>(threadId, entry.getThreadName(threadId))));
+            name2owner.put(key, new Tuple<>(threadId, entry.getThreadName(threadId)));
         }
 
         // No valid entries found - signal completion
@@ -76,7 +76,7 @@ public class FastMultilockTask extends LockTask {
 
         String firstName = keys.get(0);
 
-        CompletionStage<Boolean> f = trackFailure(executor.syncedEval(firstName, LongCodec.INSTANCE,
+        CompletionStage<Boolean> f = trackSingleOwnerFailure(executor.syncedEval(firstName, LongCodec.INSTANCE,
                 RedisCommands.EVAL_BOOLEAN,
                         "local leaseTime = tonumber(ARGV[1]);" +
                         "local currentTime = tonumber(ARGV[2]);" +
@@ -103,11 +103,11 @@ public class FastMultilockTask extends LockTask {
                         "end;" +
                         "return 0;",
                 Collections.singletonList(firstName),
-                args.toArray()), name2owners);
+                args.toArray()), name2owner);
 
         return new ChunkExecution<>(f, exists -> {
             if (!exists) {
-                cancelExpirationRenewal(firstName, name2owners.get(firstName).get(0).getT1());
+                cancelExpirationRenewal(firstName, name2owner.get(firstName).getT1());
             }
         });
     }

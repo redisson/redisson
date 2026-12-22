@@ -44,7 +44,7 @@ public class LockTask extends RenewalTask {
     }
 
     private ChunkExecution<List<String>> buildChunk(Iterator<String> iter, int chunkSize) {
-        Map<String, List<Tuple<Long, String>>> name2owners = new HashMap<>(chunkSize);
+        Map<String, Tuple<Long, String>> name2owner = new HashMap<>(chunkSize);
         List<Object> args = new ArrayList<>(chunkSize + 1);
         args.add(internalLockLeaseTime);
 
@@ -70,7 +70,7 @@ public class LockTask extends RenewalTask {
 
             keys.add(key);
             args.add(lockName);
-            name2owners.put(key, Collections.singletonList(new Tuple<>(threadId, entry.getThreadName(threadId))));
+            name2owner.put(key, new Tuple<>(threadId, entry.getThreadName(threadId)));
         }
 
         // No valid entries found - signal completion
@@ -80,7 +80,7 @@ public class LockTask extends RenewalTask {
 
         String firstName = keys.get(0);
 
-        CompletionStage<List<String>> f = trackFailure(executor.syncedEval(firstName, LongCodec.INSTANCE,
+        CompletionStage<List<String>> f = trackSingleOwnerFailure(executor.syncedEval(firstName, LongCodec.INSTANCE,
                 new RedisCommand<>("EVAL", new ContainsDecoder<>(keys)),
                   "local result = {} " +
                         "for i = 1, #KEYS, 1 do " +
@@ -93,12 +93,12 @@ public class LockTask extends RenewalTask {
                         "end; " +
                         "return result;",
                 new ArrayList<>(keys),
-                args.toArray()), name2owners);
+                args.toArray()), name2owner);
 
         return new ChunkExecution<>(f, existingNames -> {
             keys.removeAll(existingNames);
             for (String key : keys) {
-                cancelExpirationRenewal(key, name2owners.get(key).get(0).getT1());
+                cancelExpirationRenewal(key, name2owner.get(key).getT1());
             }
         });
     }
