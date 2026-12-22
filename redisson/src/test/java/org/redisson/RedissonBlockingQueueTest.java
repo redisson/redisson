@@ -16,6 +16,8 @@ import org.testcontainers.containers.GenericContainer;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -700,6 +702,35 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         q.add(12);
 
         assertThat(values).hasSize(10);
+    }
+
+    @Test
+    public void testSubscribeOnElementsConsumerCancellationException() {
+        RBlockingQueue<Integer> q = getQueue("test-cancellation");
+        Set<Integer> values = Collections.synchronizedSet(new HashSet<>());
+        AtomicBoolean first = new AtomicBoolean(true);
+        int listenerId = q.subscribeOnElements(v -> {
+            if (first.compareAndSet(true, false)) {
+                // The consumer stage completes exceptionally with a
+                // CancellationException while the listener stays registered:
+                // polling must continue instead of stopping silently.
+                return CompletableFuture.failedFuture(new CancellationException());
+            }
+            values.add(v);
+            return CompletableFuture.completedFuture(null);
+        });
+
+        q.add(1);
+        Awaitility.await().atMost(Duration.ofSeconds(2)).until(() -> !first.get());
+
+        q.add(2);
+        q.add(3);
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> {
+            return values.contains(2) && values.contains(3);
+        });
+
+        q.unsubscribe(listenerId);
     }
 
     @Test
