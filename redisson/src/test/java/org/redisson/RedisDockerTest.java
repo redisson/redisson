@@ -21,6 +21,8 @@ import java.time.Duration;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class RedisDockerTest {
@@ -143,6 +145,16 @@ public class RedisDockerTest {
         if (redissonCluster != null) {
             redissonCluster.getKeys().flushall();
         }
+    }
+
+    // number of the error replies the node has sent, the replies to unknown and denied commands included
+    protected static long errorReplies(GenericContainer<?> container) throws Exception {
+        String stats = container.execInContainer("redis-cli", "INFO", "stats").getStdout();
+        Matcher matcher = Pattern.compile("total_error_replies:(\\d+)").matcher(stats);
+        if (!matcher.find()) {
+            throw new IllegalStateException("total_error_replies is missing in " + stats);
+        }
+        return Long.parseLong(matcher.group(1));
     }
 
     protected static final String MASTER_NAME = "mymaster";

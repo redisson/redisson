@@ -31,8 +31,6 @@ import java.util.BitSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -209,8 +207,45 @@ public class RedissonBitSetTest extends RedisDockerTest {
                 for (int i = 0; i < 5; i++) {
                     assertThat(bitSet.getLong(0)).isEqualTo(-1L);
                 }
+                assertThat(bitSet.bitField(BitFieldArgs.create().getUnsigned(8, BitOffset.bit(0))))
+                        .containsExactly(255L);
 
                 assertThat(errorReplies(node) - errors).isEqualTo(1);
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void testBitFieldROIsNotCheckedInBatchAfterRead() throws Exception {
+        try (GenericContainer<?> node = createContainer()) {
+            node.start();
+
+            // slave read mode enables BITFIELD_RO for reads, without replicas they are served by the master
+            Config config = new Config();
+            config.useReplicatedServers()
+                    .addNodeAddress("redis://" + node.getHost() + ":" + node.getFirstMappedPort())
+                    .setReadMode(ReadMode.SLAVE)
+                    .setRetryAttempts(0);
+            RedissonClient client = Redisson.create(config);
+            try {
+                RBitSet bitSet = client.getBitSet("readBeforeBatch");
+                bitSet.setLong(0, -1L);
+                assertThat(bitSet.getLong(0)).isEqualTo(-1L);
+
+                // the read has shown that BITFIELD_RO is available, so the batches don't check it
+                BatchOptions.ExecutionMode[] modes = {
+                        BatchOptions.ExecutionMode.IN_MEMORY, BatchOptions.ExecutionMode.REDIS_READ_ATOMIC};
+                for (BatchOptions.ExecutionMode mode : modes) {
+                    RBatch batch = client.createBatch(BatchOptions.defaults().executionMode(mode));
+                    RFuture<Long> number = batch.getBitSet("readBeforeBatch").getLongAsync(0);
+                    batch.execute();
+                    assertThat(number.toCompletableFuture().join()).isEqualTo(-1L);
+                }
+
+                assertThat(node.execInContainer("redis-cli", "INFO", "commandstats").getStdout())
+                        .contains("cmdstat_bitfield_ro:calls=3,");
             } finally {
                 client.shutdown();
             }
@@ -833,13 +868,6 @@ public class RedissonBitSetTest extends RedisDockerTest {
                 client.shutdown();
             }
         }
-    }
-
-    private long errorReplies(GenericContainer<?> container) throws Exception {
-        String stats = container.execInContainer("redis-cli", "INFO", "stats").getStdout();
-        Matcher matcher = Pattern.compile("total_error_replies:(\\d+)").matcher(stats);
-        assertThat(matcher.find()).isTrue();
-        return Long.parseLong(matcher.group(1));
     }
 
     @Test

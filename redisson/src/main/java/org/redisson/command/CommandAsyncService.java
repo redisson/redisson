@@ -39,7 +39,8 @@ import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.MasterSlaveEntry;
 import org.redisson.connection.NodeSource;
 import org.redisson.connection.ServiceManager;
-import org.redisson.connection.ServiceManager.BitFieldROState;
+import org.redisson.connection.ServiceManager.ReadOnlyVariant;
+import org.redisson.connection.ServiceManager.ReadOnlyVariantState;
 import org.redisson.liveobject.core.RedissonObjectBuilder;
 import org.redisson.misc.CompletableFutureWrapper;
 import org.slf4j.Logger;
@@ -53,7 +54,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -550,17 +550,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
         return copy(Arrays.asList(params)).toArray();
     }
 
-    private static final AtomicBoolean EVAL_SHA_RO_SUPPORTED = new AtomicBoolean(true);
-
     private List<String> waitSupportedCommands;
-
-    public boolean isEvalShaROSupported() {
-        return EVAL_SHA_RO_SUPPORTED.get();
-    }
-
-    public void setEvalShaROSupported(boolean value) {
-        EVAL_SHA_RO_SUPPORTED.set(value);
-    }
 
     private static final Pattern COMMANDS_PATTERN = Pattern.compile("redis\\.call\\(['\"]{1}([\\w.]+)['\"]{1}");
 
@@ -600,8 +590,9 @@ public class CommandAsyncService implements CommandAsyncExecutor {
             CompletableFuture<R> promise = new CompletableFuture<>();
             String sha1 = getServiceManager().calcSHA(mappedScript);
             RedisCommand cmd;
-            if (readOnlyMode && EVAL_SHA_RO_SUPPORTED.get()) {
-                cmd = new RedisCommand(evalCommandType, "EVALSHA_RO", trunc(mappedScript));
+            if (readOnlyMode
+                    && getServiceManager().getReadOnlyVariantState(ReadOnlyVariant.EVALSHA_RO) != ReadOnlyVariantState.UNAVAILABLE) {
+                cmd = new RedisCommand(evalCommandType, ReadOnlyVariant.EVALSHA_RO.name(), trunc(mappedScript));
             } else {
                 cmd = new RedisCommand(evalCommandType, "EVALSHA", trunc(mappedScript));
             }
@@ -619,11 +610,12 @@ public class CommandAsyncService implements CommandAsyncExecutor {
 
             promise.whenComplete((res, e) -> {
                 if (e != null) {
-                    if (e.getMessage().startsWith("ERR unknown command")) {
-                        EVAL_SHA_RO_SUPPORTED.set(false);
+                    if (cmd.getName().equals(ReadOnlyVariant.EVALSHA_RO.name())
+                            && isReadOnlyVariantUnavailable(e, ReadOnlyVariant.EVALSHA_RO)) {
+                        getServiceManager().markReadOnlyVariantUnavailable(ReadOnlyVariant.EVALSHA_RO);
                         RFuture<R> future = evalAsync(nodeSource, readOnlyMode, codec, evalCommandType, mappedScript, keysCopy, noRetry, paramsCopy);
                         transfer(future.toCompletableFuture(), mainPromise);
-                    } else if (e.getMessage().startsWith("NOSCRIPT")) {
+                    } else if (e.getMessage() != null && e.getMessage().startsWith("NOSCRIPT")) {
                         RFuture<String> loadFuture = loadScript(executor.getRedisClient(), mappedScript);
                         loadFuture.whenComplete((r, ex) -> {
                             if (ex != null) {
@@ -696,36 +688,23 @@ public class CommandAsyncService implements CommandAsyncExecutor {
         return async(false, source, codec, command, params, false, false);
     }
 
-    private static final AtomicBoolean SORT_RO_SUPPORTED = new AtomicBoolean(true);
-    
     public <V, R> RFuture<R> async(boolean readOnlyMode, NodeSource source, Codec codec,
             RedisCommand<V> command, Object[] params, boolean ignoreRedirect, boolean noRetry) {
         RedisCommand<V> cmnd = getServiceManager().resp3(command);
 
-        if (readOnlyMode && isBitFieldROApplicable(cmnd, params)) {
-            return readBitFieldAsync(source, codec, cmnd, params, ignoreRedirect, noRetry);
+        ReadOnlyVariant readOnlyVariant = null;
+        if (readOnlyMode) {
+            if (cmnd.getName().equals("SORT")) {
+                readOnlyVariant = ReadOnlyVariant.SORT_RO;
+            } else if (cmnd.getName().equals("EVALSHA")) {
+                readOnlyVariant = ReadOnlyVariant.EVALSHA_RO;
+            } else if (isBitFieldROApplicable(cmnd, params)) {
+                readOnlyVariant = ReadOnlyVariant.BITFIELD_RO;
+                cmnd = new RedisCommand<>(cmnd, "BITFIELD");
+            }
         }
-
-        if (readOnlyMode && cmnd.getName().equals("SORT") && !SORT_RO_SUPPORTED.get()) {
-            readOnlyMode = false;
-        } else if (readOnlyMode && cmnd.getName().equals("SORT") && SORT_RO_SUPPORTED.get()) {
-            RedisCommand cmd = new RedisCommand("SORT_RO", cmnd.getReplayMultiDecoder());
-            CompletableFuture<R> mainPromise = createPromise();
-            RedisExecutor<V, R> executor = new RedisExecutor<>(readOnlyMode, source, codec, cmd, params, mainPromise,
-                                                                ignoreRedirect, connectionManager, objectBuilder, referenceType, noRetry,
-                                                                retryAttempts, retryDelay, responseTimeout, trackChanges, readMode);
-            executor.execute();
-            CompletableFuture<R> result = new CompletableFuture<>();
-            mainPromise.whenComplete((r, e) -> {
-                if (e != null && e.getMessage().startsWith("ERR unknown command")) {
-                    SORT_RO_SUPPORTED.set(false);
-                    RFuture<R> future = async(false, source, codec, command, params, ignoreRedirect, noRetry);
-                    transfer(future.toCompletableFuture(), result);
-                    return;
-                }
-                transfer(mainPromise, result);
-            });
-            return new CompletableFutureWrapper<>(result);
+        if (readOnlyVariant != null) {
+            return readOnlyVariantAsync(readOnlyVariant, source, codec, cmnd, params, ignoreRedirect, noRetry);
         }
 
         CompletableFuture<R> mainPromise = createPromise();
@@ -736,7 +715,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
     // BITFIELD read is sent as BITFIELD_RO only if it may be routed to a replica
     // and all its subcommands are GET
     boolean isBitFieldROApplicable(RedisCommand<?> command, Object[] params) {
-        if (command.getName().equals("BITFIELD_RO")) {
+        if (command.getName().equals(ReadOnlyVariant.BITFIELD_RO.name())) {
             return true;
         }
         if (!command.getName().equals("BITFIELD")) {
@@ -760,25 +739,30 @@ public class CommandAsyncService implements CommandAsyncExecutor {
         return true;
     }
 
-    // BITFIELD_RO is missing in Redis versions prior to 6.0 and may be denied to the user by ACL rules
-    static boolean isBitFieldROUnavailable(Throwable error) {
+    // A read-only variant of a command is missing in older Redis versions (BITFIELD_RO prior to 6.0,
+    // SORT_RO and EVALSHA_RO prior to 7.0) and may be denied to the user by ACL rules
+    static boolean isReadOnlyVariantUnavailable(Throwable error, ReadOnlyVariant variant) {
         if (!(error instanceof RedisException) || error.getMessage() == null) {
             return false;
         }
         String message = error.getMessage();
         return message.startsWith("ERR unknown command")
-                || (message.startsWith("NOPERM") && message.contains("'bitfield_ro'"));
+                || (message.startsWith("NOPERM") && message.contains("'" + variant.name().toLowerCase(Locale.ROOT) + "'"));
     }
 
-    private <V, R> RFuture<R> readBitFieldAsync(NodeSource source, Codec codec, RedisCommand<V> command,
-                                                 Object[] params, boolean ignoreRedirect, boolean noRetry) {
-        // Redis classifies BITFIELD as a write command even when it only contains GET operations.
-        RedisCommand<V> writeCommand = new RedisCommand<>(command, "BITFIELD");
-        if (getServiceManager().getBitFieldROState() == BitFieldROState.UNAVAILABLE) {
-            return async(false, source, codec, writeCommand, params, ignoreRedirect, noRetry);
+    private <V, R> RFuture<R> readOnlyVariantAsync(ReadOnlyVariant variant, NodeSource source, Codec codec, RedisCommand<V> command,
+                                                   Object[] params, boolean ignoreRedirect, boolean noRetry) {
+        // a replica runs EVALSHA as well. SORT and BITFIELD have to go to the master
+        boolean replicaRunsCommand = variant == ReadOnlyVariant.EVALSHA_RO;
+        CompletableFuture<R> result = createPromise();
+        ReadOnlyVariantState state = getServiceManager().getReadOnlyVariantState(variant);
+        if (state == ReadOnlyVariantState.UNAVAILABLE) {
+            executeCommand(replicaRunsCommand, source, codec, command, params, ignoreRedirect, noRetry, result);
+            return new CompletableFutureWrapper<>(result);
         }
 
-        CompletableFuture<R> result = createPromise();
+        // the variant releases the buffers in params when it is answered. This reference keeps them for the command
+        retain(params);
         CompletableFuture<R> readPromise = new CompletableFuture<>();
         result.whenComplete((value, error) -> {
             if (result.isCancelled()) {
@@ -786,18 +770,26 @@ public class CommandAsyncService implements CommandAsyncExecutor {
             }
         });
         readPromise.whenComplete((value, error) -> {
-            if (error == null) {
-                getServiceManager().markBitFieldROAvailable();
-                result.complete(value);
-            } else if (isBitFieldROUnavailable(error)) {
-                getServiceManager().markBitFieldROUnavailable();
-                executeCommand(false, source, codec, writeCommand, params, ignoreRedirect, noRetry, result);
-            } else {
-                result.completeExceptionally(error);
+            if (isReadOnlyVariantUnavailable(error, variant)) {
+                getServiceManager().markReadOnlyVariantUnavailable(variant);
+                executeCommand(replicaRunsCommand, source, codec, command, params, ignoreRedirect, noRetry, result);
+                return;
             }
+
+            // the command isn't sent
+            free(params);
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
+            // the state is read before the variant is sent, so that it isn't written on each read
+            if (state == ReadOnlyVariantState.UNKNOWN) {
+                getServiceManager().markReadOnlyVariantAvailable(variant);
+            }
+            result.complete(value);
         });
 
-        RedisCommand<V> readCommand = new RedisCommand<>(command, "BITFIELD_RO");
+        RedisCommand<V> readCommand = new RedisCommand<>(command, variant.name());
         executeCommand(true, source, codec, readCommand, params, ignoreRedirect, noRetry, readPromise);
         return new CompletableFutureWrapper<>(result);
     }
@@ -809,9 +801,9 @@ public class CommandAsyncService implements CommandAsyncExecutor {
                 new Object[] {key}, false, false, promise);
         return promise.handle((value, error) -> {
             if (error == null) {
-                getServiceManager().markBitFieldROAvailable();
-            } else if (isBitFieldROUnavailable(error)) {
-                getServiceManager().markBitFieldROUnavailable();
+                getServiceManager().markReadOnlyVariantAvailable(ReadOnlyVariant.BITFIELD_RO);
+            } else if (isReadOnlyVariantUnavailable(error, ReadOnlyVariant.BITFIELD_RO)) {
+                getServiceManager().markReadOnlyVariantUnavailable(ReadOnlyVariant.BITFIELD_RO);
             }
             return null;
         });

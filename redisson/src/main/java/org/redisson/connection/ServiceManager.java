@@ -155,20 +155,27 @@ public final class ServiceManager {
 
     private volatile boolean hashImportDisabled;
 
-    public enum BitFieldROState {
+    public enum ReadOnlyVariant {
+
+        SORT_RO,
+
+        EVALSHA_RO,
+
+        BITFIELD_RO
+
+    }
+
+    public enum ReadOnlyVariantState {
 
         UNKNOWN,
 
         AVAILABLE,
 
-        /**
-         * BITFIELD_RO is missing on the server or denied to the user
-         */
         UNAVAILABLE
 
     }
 
-    private final AtomicReference<BitFieldROState> bitFieldROState = new AtomicReference<>(BitFieldROState.UNKNOWN);
+    private final Map<ReadOnlyVariant, ReadOnlyVariantState> readOnlyVariantStates = new ConcurrentHashMap<>();
 
     // BITFIELD_RO check sent over a connection of its own. Queued batches share it while it's running
     private final AtomicReference<CompletableFuture<Void>> bitFieldROCheck = new AtomicReference<>();
@@ -591,17 +598,17 @@ public final class ServiceManager {
         hashImportDisabled = true;
     }
 
-    public BitFieldROState getBitFieldROState() {
-        return bitFieldROState.get();
+    public ReadOnlyVariantState getReadOnlyVariantState(ReadOnlyVariant variant) {
+        return readOnlyVariantStates.getOrDefault(variant, ReadOnlyVariantState.UNKNOWN);
     }
 
-    public void markBitFieldROAvailable() {
-        // a successful read doesn't make BITFIELD_RO available again after a node has rejected it
-        bitFieldROState.compareAndSet(BitFieldROState.UNKNOWN, BitFieldROState.AVAILABLE);
+    public void markReadOnlyVariantAvailable(ReadOnlyVariant variant) {
+        // a successful read doesn't make the command available again after a node has rejected it
+        readOnlyVariantStates.putIfAbsent(variant, ReadOnlyVariantState.AVAILABLE);
     }
 
-    public void markBitFieldROUnavailable() {
-        bitFieldROState.set(BitFieldROState.UNAVAILABLE);
+    public void markReadOnlyVariantUnavailable(ReadOnlyVariant variant) {
+        readOnlyVariantStates.put(variant, ReadOnlyVariantState.UNAVAILABLE);
     }
 
     public AtomicReference<CompletableFuture<Void>> getBitFieldROCheck() {

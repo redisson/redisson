@@ -234,20 +234,8 @@ public class RedissonScript implements RScript {
                                             return k;
                                         })
                                         .collect(Collectors.toList());
-        if (mode == Mode.READ_ONLY && commandExecutor.isEvalShaROSupported()) {
-            RedisCommand cmd = new RedisCommand(returnType.getCommand(), "EVALSHA_RO");
-            RFuture<R> f = commandExecutor.evalReadAsync(mappedKey, codec, cmd, shaDigest, mappedKeys, encode(Arrays.asList(values), codec).toArray());
-            CompletableFuture<R> result = new CompletableFuture<>();
-            f.whenComplete((r, e) -> {
-                if (e != null && e.getMessage().startsWith("ERR unknown command")) {
-                    commandExecutor.setEvalShaROSupported(false);
-                    RFuture<R> s = evalShaAsync(mappedKey, mode, shaDigest, returnType, mappedKeys, values);
-                    commandExecutor.transfer(s.toCompletableFuture(), result);
-                    return;
-                }
-                commandExecutor.transfer(f.toCompletableFuture(), result);
-            });
-            return new CompletableFutureWrapper<>(result);
+        if (mode == Mode.READ_ONLY) {
+            return commandExecutor.evalReadAsync(mappedKey, codec, command, shaDigest, mappedKeys, encode(Arrays.asList(values), codec).toArray());
         }
         return commandExecutor.evalWriteAsync(mappedKey, codec, command, shaDigest, mappedKeys, encode(Arrays.asList(values), codec).toArray());
     }
@@ -323,30 +311,6 @@ public class RedissonScript implements RScript {
         args.add(0);
         for (Object object : values) {
             args.add(commandExecutor.encode(codec, object));
-        }
-
-        if (mode == Mode.READ_ONLY && commandExecutor.isEvalShaROSupported()) {
-            RedisCommand cmd = new RedisCommand(returnType.getCommand(), "EVALSHA_RO");
-            List<CompletableFuture<R>> futures = commandExecutor.readAllAsync(codec, cmd, args.toArray());
-
-            CompletableFuture<Void> r = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
-            CompletableFuture<R> rr = r.handle((res, e) -> {
-                if (e != null) {
-                    if (e.getMessage().startsWith("ERR unknown command")) {
-                        commandExecutor.setEvalShaROSupported(false);
-                        return evalShaAsync(mode, shaDigest, returnType, resultMapper, values);
-                    }
-
-                    CompletableFuture<R> ex = new CompletableFuture<>();
-                    ex.completeExceptionally(e);
-                    return ex;
-                }
-
-                List<R> l = futures.stream().map(f -> f.join()).collect(Collectors.toList());
-                R result = resultMapper.apply(l);
-                return CompletableFuture.completedFuture(result);
-            }).thenCompose(ff -> ff);
-            return new CompletableFutureWrapper<>(rr);
         }
 
         RedisCommand command = new RedisCommand(returnType.getCommand(), "EVALSHA");

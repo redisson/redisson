@@ -35,7 +35,8 @@ import org.redisson.connection.ClientConnectionsEntry;
 import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.MasterSlaveEntry;
 import org.redisson.connection.NodeSource;
-import org.redisson.connection.ServiceManager.BitFieldROState;
+import org.redisson.connection.ServiceManager.ReadOnlyVariant;
+import org.redisson.connection.ServiceManager.ReadOnlyVariantState;
 import org.redisson.liveobject.core.RedissonObjectBuilder;
 import org.redisson.misc.CompletableFutureWrapper;
 
@@ -598,7 +599,7 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
     // batch commands can't be retried one by one, so BITFIELD_RO is checked with a single read
     // before a batch with BITFIELD reads is sent
     private CompletionStage<Void> resolveBitFieldCommands(Map<NodeSource, Entry> entries) {
-        if (getServiceManager().getBitFieldROState() == BitFieldROState.UNKNOWN) {
+        if (getServiceManager().getReadOnlyVariantState(ReadOnlyVariant.BITFIELD_RO) == ReadOnlyVariantState.UNKNOWN) {
             for (Map.Entry<NodeSource, Entry> e : entries.entrySet()) {
                 for (BatchCommandData<?, ?> data : e.getValue().getCommands()) {
                     if (isBitFieldROApplicable(data.getCommand(), data.getParams())) {
@@ -614,19 +615,19 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
     }
 
     private void updateBitFieldCommands(Map<NodeSource, Entry> entries) {
-        BitFieldROState state = getServiceManager().getBitFieldROState();
+        ReadOnlyVariantState state = getServiceManager().getReadOnlyVariantState(ReadOnlyVariant.BITFIELD_RO);
         for (Entry entry : entries.values()) {
             // the state stays unknown if the check has failed with an unrelated error.
             // BITFIELD_RO is used then only for a batch of reads, since a replica rejects BITFIELD
-            boolean useBitFieldRO = state == BitFieldROState.AVAILABLE
-                    || (state == BitFieldROState.UNKNOWN && entry.isReadOnlyMode());
+            boolean useBitFieldRO = state == ReadOnlyVariantState.AVAILABLE
+                    || (state == ReadOnlyVariantState.UNKNOWN && entry.isReadOnlyMode());
             for (BatchCommandData<?, ?> data : entry.getCommands()) {
                 if (!isBitFieldROApplicable(data.getCommand(), data.getParams())) {
                     continue;
                 }
 
                 if (useBitFieldRO) {
-                    data.updateCommand(new RedisCommand<>(data.getCommand(), "BITFIELD_RO"));
+                    data.updateCommand(new RedisCommand<>(data.getCommand(), ReadOnlyVariant.BITFIELD_RO.name()));
                 } else {
                     // BITFIELD is a write command and has to be sent to the master
                     data.updateCommand(new RedisCommand<>(data.getCommand(), "BITFIELD"));
@@ -642,7 +643,7 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
     private <V, R> void addQueuedCommand(boolean readOnlyMode, NodeSource nodeSource, Codec codec, RedisCommand<V> command,
                                             Object[] params, CompletableFuture<R> mainPromise, boolean noRetry) {
         boolean checkRequired = readOnlyMode && isBitFieldROApplicable(command, params)
-                                    && getServiceManager().getBitFieldROState() == BitFieldROState.UNKNOWN
+                                    && getServiceManager().getReadOnlyVariantState(ReadOnlyVariant.BITFIELD_RO) == ReadOnlyVariantState.UNKNOWN
                                     && bitFieldROChecked.compareAndSet(false, true);
         if (!checkRequired && !hasUnsentQueuedCommands()) {
             sendQueuedCommand(readOnlyMode, nodeSource, codec, command, params, mainPromise, noRetry);
@@ -680,7 +681,7 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
         CompletableFuture<Void> result = new CompletableFuture<>();
         connectionEntry.getConnectionFuture().whenComplete((connection, e) -> {
             // another batch may have finished the check while this one was waiting for its connection
-            if (e != null || getServiceManager().getBitFieldROState() != BitFieldROState.UNKNOWN) {
+            if (e != null || getServiceManager().getReadOnlyVariantState(ReadOnlyVariant.BITFIELD_RO) != ReadOnlyVariantState.UNKNOWN) {
                 result.complete(null);
                 return;
             }
@@ -719,9 +720,9 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
                 cause = cause.getCause();
             }
             if (cause == null) {
-                getServiceManager().markBitFieldROAvailable();
-            } else if (isBitFieldROUnavailable(cause)) {
-                getServiceManager().markBitFieldROUnavailable();
+                getServiceManager().markReadOnlyVariantAvailable(ReadOnlyVariant.BITFIELD_RO);
+            } else if (isReadOnlyVariantUnavailable(cause, ReadOnlyVariant.BITFIELD_RO)) {
+                getServiceManager().markReadOnlyVariantUnavailable(ReadOnlyVariant.BITFIELD_RO);
             }
             running.set(null);
             check.complete(null);
@@ -761,12 +762,12 @@ public class CommandBatchService extends CommandAsyncService implements BatchSer
             return command;
         }
 
-        BitFieldROState state = getServiceManager().getBitFieldROState();
-        if (state == BitFieldROState.UNAVAILABLE) {
+        ReadOnlyVariantState state = getServiceManager().getReadOnlyVariantState(ReadOnlyVariant.BITFIELD_RO);
+        if (state == ReadOnlyVariantState.UNAVAILABLE) {
             return new RedisCommand<>(command, "BITFIELD");
         }
-        if (state == BitFieldROState.AVAILABLE) {
-            return new RedisCommand<>(command, "BITFIELD_RO");
+        if (state == ReadOnlyVariantState.AVAILABLE) {
+            return new RedisCommand<>(command, ReadOnlyVariant.BITFIELD_RO.name());
         }
 
         // the state stays unknown if the check has failed with an unrelated error or hasn't finished in time
