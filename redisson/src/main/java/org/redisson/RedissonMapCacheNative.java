@@ -380,6 +380,13 @@ public class RedissonMapCacheNative<K, V> extends RedissonMap<K, V> implements R
     }
 
     private RFuture<Void> putAllAsyncInternal(Map<? extends K, ? extends V> map, long ms) {
+        if (ms < 0) {
+            throw new IllegalArgumentException("ttl can't be negative");
+        }
+        if (ms == 0) {
+            return putAllAsync(map);
+        }
+
         if (map.isEmpty()) {
             return CompletableFutureWrapper.completedNull();
         }

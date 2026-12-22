@@ -46,8 +46,10 @@ public interface PutArgs<K, V> {
 
     /**
      * Defines the specified expiration time.
+     * <p>
+     * <code>0</code> stores the entries without expiration.
      *
-     * @param ttl
+     * @param ttl time to live, not negative
      * @return SetArgs object
      */
     PutArgs<K, V> timeToLive(Duration ttl);
