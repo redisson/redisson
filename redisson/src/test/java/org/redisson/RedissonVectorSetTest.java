@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RVectorSet;
+import org.redisson.api.RedissonClient;
 import org.redisson.api.vector.QuantizationType;
 import org.redisson.api.vector.VectorAddArgs;
 import org.redisson.api.vector.VectorInfo;
@@ -12,6 +13,8 @@ import org.redisson.client.RedisException;
 import org.redisson.client.protocol.ScoreAttributesEntry;
 import org.redisson.client.protocol.ScoredEntry;
 import org.redisson.codec.JacksonCodec;
+import org.redisson.config.Config;
+import org.redisson.config.PrefixNameMapper;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -552,6 +555,27 @@ public class RedissonVectorSetTest extends RedisDockerTest {
         RVectorSet empty = redisson.getVectorSet("empty-stream-set");
         empty.delete();
         assertThat(empty.stream().collect(Collectors.toList())).isEmpty();
+    }
+
+    @Test
+    public void testAddAndDeleteWithNameMapper() {
+        Config config = createConfig();
+        PrefixNameMapper mapper = new PrefixNameMapper();
+        mapper.setPrefix("mapped:");
+        config.useSingleServer().setNameMapper(mapper);
+        RedissonClient client = Redisson.create(config);
+        try {
+            RVectorSet set = client.getVectorSet("testAddAndDeleteWithNameMapper");
+            RVectorSet mapped = redisson.getVectorSet("mapped:testAddAndDeleteWithNameMapper");
+
+            assertThat(set.add(VectorAddArgs.element(ELEMENT_A).vector(1.0, 1.0))).isTrue();
+            assertThat(mapped.size()).isEqualTo(1);
+
+            assertThat(set.delete()).isTrue();
+            assertThat(mapped.isExists()).isFalse();
+        } finally {
+            client.shutdown();
+        }
     }
 
     
