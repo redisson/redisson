@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
 public abstract class RedissonBaseTransactionalMapTest extends RedisDockerTest {
 
@@ -329,5 +330,69 @@ public abstract class RedissonBaseTransactionalMapTest extends RedisDockerTest {
         assertThat(m.size()).isZero();
     }
 
+    @Test
+    public void testFastReplace() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+        m.put("3", "4");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.fastReplace("1", "5")).isTrue();
+        assertThat(map.fastReplace("1", "6")).isTrue();
+        assertThat(map.fastReplace("7", "8")).isFalse();
+        assertThat(map.remove("3")).isEqualTo("4");
+        assertThat(map.fastReplace("3", "9")).isFalse();
+        assertThat(map.get("1")).isEqualTo("6");
+        assertThat(map.get("7")).isNull();
+
+        assertThat(m.readAllMap()).containsOnly(entry("1", "2"), entry("3", "4"));
+
+        transaction.commit();
+
+        assertThat(m.readAllMap()).containsOnly(entry("1", "6"));
+    }
+
+    @Test
+    public void testFastReplaceRollback() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.fastReplace("1", "5")).isTrue();
+        transaction.rollback();
+
+        assertThat(m.readAllMap()).containsOnly(entry("1", "2"));
+    }
+
+    @Test
+    public void testFastPutIfExists() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.fastPutIfExists("1", "5")).isTrue();
+        assertThat(map.fastPutIfExists("3", "4")).isFalse();
+        transaction.commit();
+
+        assertThat(m.readAllMap()).containsOnly(entry("1", "5"));
+    }
+
+    @Test
+    public void testFastReplaceAfterDelete() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.delete()).isTrue();
+        assertThat(map.fastReplace("1", "5")).isFalse();
+        assertThat(map.fastPutIfExists("1", "5")).isFalse();
+        transaction.commit();
+
+        assertThat(m.isExists()).isFalse();
+    }
 
 }

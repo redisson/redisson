@@ -27,12 +27,14 @@ import org.redisson.misc.Hash;
 import org.redisson.misc.HashValue;
 import org.redisson.transaction.operation.*;
 import org.redisson.transaction.operation.set.MoveOperation;
+import org.redisson.transaction.operation.set.UnlockOperation;
 
 import java.util.*;
 import java.util.Map.Entry;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -130,12 +132,11 @@ public abstract class BaseTransactionalSet<V> extends BaseTransactionalObject {
     }
     
     public RFuture<Boolean> containsAsync(Object value) {
-        for (Object val : state.values()) {
-            if (val != NULL && isEqual(val, value)) {
-                return new CompletableFutureWrapper<>(true);
-            }
+        Object currentValue = state.get(toHash(value));
+        if (currentValue != null) {
+            return new CompletableFutureWrapper<>(currentValue != NULL);
         }
-        
+
         return set.containsAsync(value);
     }
     
@@ -326,6 +327,86 @@ public abstract class BaseTransactionalSet<V> extends BaseTransactionalObject {
         }), c);
     }
     
+    public RFuture<Integer> addAllCountedAsync(Collection<? extends V> c) {
+        if (c.isEmpty()) {
+            return new CompletableFutureWrapper<>(0);
+        }
+
+        long threadId = Thread.currentThread().getId();
+        Map<HashValue, V> values = toDistinct(c);
+        return executeLocked(() -> countExistingAsync(values).thenApply(existing -> {
+            addValues(values, v -> createAddOperation(v, threadId));
+            return values.size() - existing;
+        }), values.values());
+    }
+
+    public RFuture<Boolean> tryAddAsync(V... values) {
+        long threadId = Thread.currentThread().getId();
+        return tryAddAsync(v -> createAddOperation(v, threadId), values);
+    }
+
+    protected RFuture<Boolean> tryAddAsync(Function<V, TransactionalOperation> operation, V... values) {
+        if (values.length == 0) {
+            return new CompletableFutureWrapper<>(true);
+        }
+
+        long threadId = Thread.currentThread().getId();
+        Map<HashValue, V> distinctValues = toDistinct(Arrays.asList(values));
+        return executeLocked(() -> countExistingAsync(distinctValues).thenApply(existing -> {
+            if (existing > 0) {
+                for (V value : distinctValues.values()) {
+                    String valueLockName = ((RedissonObject) set).getLockByValue(value, "lock");
+                    operations.add(new UnlockOperation(name, object.getCodec(), valueLockName, transactionId, threadId));
+                }
+                return false;
+            }
+
+            addValues(distinctValues, operation);
+            return true;
+        }), distinctValues.values());
+    }
+
+    private void addValues(Map<HashValue, V> values, Function<V, TransactionalOperation> operation) {
+        for (V value : values.values()) {
+            operations.add(operation.apply(value));
+        }
+        state.putAll(values);
+
+        if (deleted != null) {
+            deleted = false;
+        }
+    }
+
+    private Map<HashValue, V> toDistinct(Collection<? extends V> c) {
+        Map<HashValue, V> result = new LinkedHashMap<>();
+        for (V value : c) {
+            result.put(toHash(value), value);
+        }
+        return result;
+    }
+
+    private CompletionStage<Integer> countExistingAsync(Map<HashValue, V> values) {
+        CompletionStage<Integer> result = CompletableFuture.completedFuture(0);
+        for (Entry<HashValue, V> entry : values.entrySet()) {
+            Object currentValue = state.get(entry.getKey());
+            CompletionStage<Boolean> exists;
+            if (currentValue != null) {
+                exists = CompletableFuture.completedFuture(currentValue != NULL);
+            } else if (deleted != null && deleted) {
+                exists = CompletableFuture.completedFuture(false);
+            } else {
+                exists = set.containsAsync(entry.getValue());
+            }
+            result = result.thenCombine(exists, (count, r) -> {
+                if (r) {
+                    return count + 1;
+                }
+                return count;
+            });
+        }
+        return result;
+    }
+
     public RFuture<Boolean> retainAllAsync(Collection<?> c) {
         throw new UnsupportedOperationException();
     }
@@ -342,6 +423,22 @@ public abstract class BaseTransactionalSet<V> extends BaseTransactionalObject {
         }), c);
     }
     
+    public RFuture<Integer> removeAllCountedAsync(Collection<? extends V> c) {
+        if (c.isEmpty()) {
+            return new CompletableFutureWrapper<>(0);
+        }
+
+        long threadId = Thread.currentThread().getId();
+        Map<HashValue, V> values = toDistinct(c);
+        return executeLocked(() -> countExistingAsync(values).thenApply(existing -> {
+            for (Entry<HashValue, V> entry : values.entrySet()) {
+                operations.add(createRemoveOperation(entry.getValue(), threadId));
+                state.put(entry.getKey(), NULL);
+            }
+            return existing;
+        }), values.values());
+    }
+
     public RFuture<Integer> unionAsync(String... names) {
         throw new UnsupportedOperationException();
     }

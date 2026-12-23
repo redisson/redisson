@@ -64,6 +64,11 @@ public class TransactionalSetCache<V> extends BaseTransactionalSet<V> {
         return addAsync(value, new AddCacheOperation(set, value, ttl, ttlUnit, transactionId, threadId));
     }
     
+    public RFuture<Boolean> tryAddAsync(long ttl, TimeUnit ttlUnit, V... values) {
+        long threadId = Thread.currentThread().getId();
+        return tryAddAsync(v -> new AddCacheOperation(set, v, ttl, ttlUnit, transactionId, threadId), values);
+    }
+
     @Override
     protected TransactionalOperation createAddOperation(V value, long threadId) {
         return new AddCacheOperation(set, value, transactionId, threadId);

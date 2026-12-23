@@ -239,6 +239,12 @@ public class RedissonTransactionalMapCache<K, V> extends RedissonMapCache<K, V> 
     }
 
     @Override
+    protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
+        checkState();
+        return transactionalMap.fastReplaceOperationAsync(key, value);
+    }
+
+    @Override
     protected RFuture<V> putIfExistsOperationAsync(K key, V value) {
         checkState();
         return transactionalMap.putIfExistsOperationAsync(key, value);

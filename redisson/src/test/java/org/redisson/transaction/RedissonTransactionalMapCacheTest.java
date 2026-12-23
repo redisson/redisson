@@ -74,5 +74,21 @@ public class RedissonTransactionalMapCacheTest extends RedissonBaseTransactional
         return transaction.getMapCache("test");
     }
 
-    
+    @Test
+    public void testFastReplaceKeepsMaxIdleTime() throws InterruptedException {
+        RMapCache<String, String> m = redisson.getMapCache("test");
+        m.put("1", "2", 0, null, 1, TimeUnit.SECONDS);
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMapCache<String, String> map = transaction.getMapCache("test");
+        assertThat(map.fastReplace("1", "3")).isTrue();
+        transaction.commit();
+
+        assertThat(m.get("1")).isEqualTo("3");
+
+        Thread.sleep(1500);
+
+        assertThat(m.get("1")).isNull();
+    }
+
 }

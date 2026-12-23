@@ -387,7 +387,12 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            if (deleted != null && deleted) {
+                operations.add(mapOperation);
+                return CompletableFuture.completedFuture(false);
+            }
+
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(mapOperation);
                 if (res != null) {
                     state.put(keyHash, new MapEntry(key, value));
@@ -395,9 +400,14 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                         deleted = false;
                     }
                 }
-                return true;
+                return res != null;
             });
         });
+    }
+
+    protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
+        long threadId = Thread.currentThread().getId();
+        return fastPutIfExistsOperationAsync(key, value, new MapReplaceOperation(map, key, value, transactionId, threadId));
     }
 
     protected RFuture<Boolean> fastPutIfAbsentOperationAsync(K key, V value) {
