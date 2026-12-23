@@ -5,16 +5,64 @@ import org.junit.jupiter.api.Test;
 import org.redisson.api.RLockReactive;
 import org.redisson.api.RMapCacheReactive;
 import org.redisson.api.RMapReactive;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.io.Serializable;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class RedissonMapCacheReactiveTest extends BaseReactiveTest {
+
+    @Test
+    public void testComputeIfAbsentReactiveSharesLoad() throws Exception {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("shared");
+        Sinks.One<String> result = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        Mono<String> load = cache.computeIfAbsentReactive("key", key -> {
+            calls.incrementAndGet();
+            return result.asMono();
+        });
+        assertThat(calls.get()).isZero();
+        CompletableFuture<String> cancelled = load.toFuture();
+        CompletableFuture<List<String>> readers = Flux.range(0, 32)
+                .flatMap(i -> load).collectList().toFuture();
+        cancelled.cancel(false);
+        result.tryEmitValue("loaded");
+        assertThat(readers.get(5, TimeUnit.SECONDS)).hasSize(32).containsOnly("loaded");
+        assertThat(load.block(Duration.ofSeconds(5))).isEqualTo("loaded");
+        assertThat(calls.get()).isOne();
+        assertThat(sync(cache.get("key"))).isEqualTo("loaded");
+    }
+
+    @Test
+    public void testComputeIfAbsentReactiveReloadsAfterRemoval() {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("reload");
+        String value = sync(cache.computeIfAbsentReactive("key", k -> Flux.just("first", "second")));
+        assertThat(value).isEqualTo("first");
+        assertThat(sync(cache.remove("key"))).isEqualTo("first");
+        assertThat(sync(cache.computeIfAbsentReactive("key", k ->
+                Mono.fromFuture(CompletableFuture.completedFuture("new"))))).isEqualTo("new");
+    }
+
+    @Test
+    public void testComputeIfAbsentReactiveRetriesAndPreservesConcurrentWrite() {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("retry");
+        assertThat(sync(cache.computeIfAbsentReactive("key", k -> Mono.empty()))).isNull();
+        Assertions.assertThrows(IllegalStateException.class, () ->
+                sync(cache.computeIfAbsentReactive("key", k -> Mono.error(new IllegalStateException()))));
+        String value = sync(cache.computeIfAbsentReactive("key", k ->
+                cache.put(k, "winner").thenReturn("late")));
+        assertThat(value).isEqualTo("winner");
+        assertThat(sync(cache.get("key"))).isEqualTo("winner");
+    }
 
     public static class SimpleKey implements Serializable {
 

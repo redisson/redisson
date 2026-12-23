@@ -15,7 +15,13 @@
  */
 package org.redisson.reactive;
 
+import org.reactivestreams.Publisher;
 import org.redisson.api.RMap;
+import reactor.core.publisher.Mono;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
 
 /**
  *
@@ -26,8 +32,22 @@ import org.redisson.api.RMap;
  */
 public class RedissonMapCacheReactive<K, V> extends RedissonMapReactive<K, V> {
 
+    private final RMap<K, V> cache;
+    private final ConcurrentMap<K, Mono<V>> loads = new ConcurrentHashMap<>();
+
     public RedissonMapCacheReactive(RMap<K, V> map, CommandReactiveExecutor commandExecutor) {
         super(map, commandExecutor);
+        this.cache = map;
+    }
+
+    public Mono<V> computeIfAbsentReactive(K key, Function<? super K, ? extends Publisher<? extends V>> mappingFunction) {
+        return Mono.defer(() -> loads.computeIfAbsent(key, k ->
+                Mono.fromCompletionStage(() -> cache.getAsync(k))
+                    .switchIfEmpty(Mono.defer(() -> Mono.from(mappingFunction.apply(k)))
+                            .flatMap(value -> Mono.fromCompletionStage(() -> cache.putIfAbsentAsync(k, value))
+                                    .defaultIfEmpty(value)))
+                    .doOnTerminate(() -> loads.remove(k))
+                    .cache()));
     }
 
 }
