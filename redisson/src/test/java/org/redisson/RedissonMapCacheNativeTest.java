@@ -871,7 +871,37 @@ public class RedissonMapCacheNativeTest extends BaseMapTest {
         Assertions.assertNull(map.get(new SimpleKey("55")));
         map.destroy();
     }
-    
+
+    @Test
+    public void testPutAllZeroTTL() {
+        RMapCacheNative<String, String> map = redisson.getMapCacheNative("test");
+        map.put("a", "old");
+
+        map.putAll(PutArgs.entries(Map.of("a", "new", "b", "2")).timeToLive(Duration.ZERO));
+        map.putAll(Map.of("c", "3"), Duration.ZERO);
+        assertThat(map.putIfAllKeysAbsent(PutArgs.entries(Map.of("d", "4")).timeToLive(Duration.ZERO))).isTrue();
+
+        assertThat(map.readAllMap()).isEqualTo(Map.of("a", "new", "b", "2", "c", "3", "d", "4"));
+        for (String key : Arrays.asList("a", "b", "c", "d")) {
+            assertThat(map.remainTimeToLive(key)).isEqualTo(-1);
+        }
+        map.destroy();
+    }
+
+    @Test
+    public void testPutAllNegativeTTL() {
+        RMapCacheNative<String, String> map = redisson.getMapCacheNative("test");
+        map.put("a", "old");
+
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> PutArgs.entries(Map.of("a", "new")).timeToLive(Duration.ofSeconds(-1)));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> map.putAll(Map.of("a", "new", "b", "2"), Duration.ofSeconds(-1)));
+
+        assertThat(map.readAllMap()).isEqualTo(Map.of("a", "old"));
+        map.destroy();
+    }
+
     @Test
     public void testPutIfAbsentTTL() throws Exception {
         RMapCacheNative<SimpleKey, SimpleValue> map = redisson.getMapCacheNative("simple");

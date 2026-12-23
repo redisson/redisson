@@ -39,7 +39,15 @@ public final class PutParams<K, V> implements PutArgs<K, V> {
 
     @Override
     public PutArgs<K, V> timeToLive(Duration ttl) {
-        this.timeToLive = ttl;
+        if (ttl != null && ttl.isNegative()) {
+            throw new IllegalArgumentException("ttl can't be negative");
+        }
+
+        if (ttl != null && ttl.isZero()) {
+            this.timeToLive = null;
+        } else {
+            this.timeToLive = ttl;
+        }
         return this;
     }
 
