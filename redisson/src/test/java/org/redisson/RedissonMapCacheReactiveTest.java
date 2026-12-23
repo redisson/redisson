@@ -13,6 +13,7 @@ import java.io.Serializable;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -43,6 +44,27 @@ public class RedissonMapCacheReactiveTest extends BaseReactiveTest {
     }
 
     @Test
+    public void testComputeIfAbsentReactiveHoldsKeyLockUntilCompletion() throws Exception {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("locked");
+        CountDownLatch started = new CountDownLatch(1);
+        Sinks.One<String> result = Sinks.one();
+        CompletableFuture<String> load = cache.computeIfAbsentReactive("key", k -> {
+            started.countDown();
+            return result.asMono();
+        }).toFuture();
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            RLockReactive lock = cache.getLock("key");
+            assertThat(sync(lock.isLocked())).isTrue();
+            assertThat(sync(lock.isHeldByThread(Thread.currentThread().getId()))).isFalse();
+        } finally {
+            result.tryEmitValue("loaded");
+        }
+        assertThat(load.get(5, TimeUnit.SECONDS)).isEqualTo("loaded");
+        assertThat(cache.computeIfAbsent("key", k -> "other").block(Duration.ofSeconds(5))).isEqualTo("loaded");
+    }
+
+    @Test
     public void testComputeIfAbsentReactiveReloadsAfterRemoval() {
         RMapCacheReactive<String, String> cache = redisson.getMapCache("reload");
         String value = sync(cache.computeIfAbsentReactive("key", k -> Flux.just("first", "second")));
@@ -58,6 +80,10 @@ public class RedissonMapCacheReactiveTest extends BaseReactiveTest {
         assertThat(sync(cache.computeIfAbsentReactive("key", k -> Mono.empty()))).isNull();
         Assertions.assertThrows(IllegalStateException.class, () ->
                 sync(cache.computeIfAbsentReactive("key", k -> Mono.error(new IllegalStateException()))));
+        Assertions.assertThrows(IllegalArgumentException.class, () ->
+                sync(cache.computeIfAbsentReactive("key", k -> {
+                    throw new IllegalArgumentException();
+                })));
         String value = sync(cache.computeIfAbsentReactive("key", k ->
                 cache.put(k, "winner").thenReturn("late")));
         assertThat(value).isEqualTo("winner");

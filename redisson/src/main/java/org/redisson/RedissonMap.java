@@ -292,13 +292,19 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
 
     @Override
     public RFuture<V> computeIfAbsentAsync(K key, Function<? super K, ? extends V> mappingFunction) {
+        Objects.requireNonNull(mappingFunction);
+        return computeIfAbsentAsync(key, Thread.currentThread().getId(),
+                k -> CompletableFuture.completedFuture(mappingFunction.apply(k)));
+    }
+
+    public RFuture<V> computeIfAbsentAsync(K key, long threadId,
+                                          Function<? super K, ? extends CompletionStage<V>> mappingFunction) {
         checkNotBatch();
 
         checkKey(key);
         Objects.requireNonNull(mappingFunction);
 
         RLock lock = getLock(key);
-        long threadId = Thread.currentThread().getId();
         CompletionStage<V> f = lock.lockAsync(threadId)
                 .thenCompose(r -> {
                     RFuture<V> oldValueFuture = getAsync(key, threadId);
@@ -307,7 +313,8 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
                             return CompletableFuture.completedFuture(oldValue);
                         }
 
-                        return CompletableFuture.supplyAsync(() -> mappingFunction.apply(key), getServiceManager().getExecutor())
+                        return CompletableFuture.completedFuture(key)
+                                .thenComposeAsync(mappingFunction, getServiceManager().getExecutor())
                                 .thenCompose(newValue -> {
                                     if (newValue != null) {
                                         return putIfAbsentAsync(key, newValue).thenApply(rr -> {
