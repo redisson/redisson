@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RMap;
+import org.redisson.api.RMapCache;
 import org.redisson.api.RedissonClient;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
@@ -268,6 +269,30 @@ public class RedissonSpringCacheTest extends RedisDockerTest {
             assertThat(loaderCalls.get()).as("loader must not be invoked again").isEqualTo(1);
             assertThat(second).as("BUG: retrieve() returned " + second
                     + " instead of null for an already-cached negative entry").isNull();
+        } finally {
+            redisson.shutdown();
+        }
+    }
+
+    @Test
+    public void testRetrieveDoesNotStoreNullIfNullValuesNotAllowed() {
+        RedissonClient redisson = createInstance();
+        try {
+            RMap<Object, Object> map = redisson.getMap("retrieve-null-not-allowed-map");
+            RMapCache<Object, Object> mapCache = redisson.getMapCache("retrieve-null-not-allowed-mapcache");
+            CacheConfig config = new CacheConfig(60000, 0);
+
+            for (RedissonCache cache : Arrays.asList(new RedissonCache(map, false),
+                                                        new RedissonCache(mapCache, config, false))) {
+                assertThat(cache.retrieve("k1", () -> CompletableFuture.completedFuture(null)).join()).isNull();
+                assertThat(cache.getNativeCache().isEmpty()).isTrue();
+                assertThat(cache.getCachePuts()).isZero();
+
+                // the value appeared later should be loaded and stored
+                assertThat(cache.retrieve("k1", () -> CompletableFuture.completedFuture("v1")).join()).isEqualTo("v1");
+                assertThat(cache.get("k1", String.class)).isEqualTo("v1");
+                assertThat(cache.getCachePuts()).isEqualTo(1);
+            }
         } finally {
             redisson.shutdown();
         }
