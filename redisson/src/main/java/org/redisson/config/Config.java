@@ -111,6 +111,8 @@ public class Config {
 
     private boolean lazyInitialization;
 
+    private boolean timerDaemon;
+
     private Protocol protocol = Protocol.RESP2;
 
     private Set<ValkeyCapability> valkeyCapabilities = Collections.emptySet();
@@ -200,6 +202,7 @@ public class Config {
         setAddressResolverGroupFactory(oldConf.getAddressResolverGroupFactory());
         setReliableTopicWatchdogTimeout(oldConf.getReliableTopicWatchdogTimeout());
         setLazyInitialization(oldConf.isLazyInitialization());
+        setTimerDaemon(oldConf.isTimerDaemon());
         setProtocol(oldConf.getProtocol());
         setValkeyCapabilities(oldConf.getValkeyCapabilities());
         setMaintenanceNotifications(oldConf.getMaintenanceNotifications());
@@ -1054,6 +1057,24 @@ public class Config {
      */
     public Config setLazyInitialization(boolean lazyInitialization) {
         this.lazyInitialization = lazyInitialization;
+        return this;
+    }
+
+    public boolean isTimerDaemon() {
+        return timerDaemon;
+    }
+
+    /**
+     * Sets whether the Redisson timer thread runs as a daemon.
+     * This does not affect other threads or replace shutting down the client.
+     * <p>
+     * Default is <code>false</code>.
+     *
+     * @param timerDaemon whether to use a daemon timer thread
+     * @return config
+     */
+    public Config setTimerDaemon(boolean timerDaemon) {
+        this.timerDaemon = timerDaemon;
         return this;
     }
 

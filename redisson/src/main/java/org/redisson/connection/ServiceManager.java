@@ -398,7 +398,7 @@ public final class ServiceManager {
             minTimeout = (int) Math.max(1, watchdogTick);
         }
 
-        timer = new HashedWheelTimer(new DefaultThreadFactory("redisson-timer"),
+        timer = new HashedWheelTimer(new DefaultThreadFactory("redisson-timer", cfg.isTimerDaemon()),
                 minTimeout, TimeUnit.MILLISECONDS, 1024, false);
 
         connectionWatcher = new IdleConnectionWatcher(group, config);
