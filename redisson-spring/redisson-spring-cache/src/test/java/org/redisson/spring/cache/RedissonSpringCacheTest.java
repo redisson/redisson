@@ -223,6 +223,25 @@ public class RedissonSpringCacheTest extends RedisDockerTest {
         assertThat(e.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
     }
 
+    @Test
+    public void testRetrieveWithNativeManager() {
+        RedissonClient redisson = createInstance();
+        try {
+            // only a cache with a ttl is backed by MapCacheNativeWrapper
+            Map<String, CacheConfig> config = new HashMap<>();
+            config.put("retrieve-native", new CacheConfig(60000, 0));
+            RedissonCache cache = (RedissonCache) new RedissonSpringCacheNativeManager(redisson, config).getCache("retrieve-native");
+
+            assertThat(cache.retrieve("k1", () -> CompletableFuture.completedFuture("v1")).join()).isEqualTo("v1");
+            assertThat(redisson.getMapCacheNative("retrieve-native").remainTimeToLive("k1")).isBetween(1L, 60000L);
+
+            // the value is in the cache now, so the loader isn't used
+            assertThat(cache.retrieve("k1", () -> CompletableFuture.completedFuture("v2")).join()).isEqualTo("v1");
+        } finally {
+            redisson.shutdown();
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("data")
     public void testGet(Class<?> contextClass) {

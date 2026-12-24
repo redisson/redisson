@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -913,6 +914,22 @@ public class RedissonMapCacheNativeTest extends BaseMapTest {
 
         Assertions.assertNull(map.get(new SimpleKey("33")));
         Assertions.assertNull(map.get(new SimpleKey("55")));
+        map.destroy();
+    }
+
+    @Test
+    public void testWrapperAsyncMethodsWithMaxIdleTime() {
+        RMapCacheNative<String, String> map = redisson.getMapCacheNative("test");
+        MapCacheNativeWrapper<String, String> wrapper = new MapCacheNativeWrapper<>(map);
+
+        // Spring Cache and Micronaut Cache call these methods with zero maxIdleTime
+        assertThat(wrapper.fastPutAsync("a", "1", 30, TimeUnit.SECONDS, 0, TimeUnit.SECONDS).toCompletableFuture().join()).isTrue();
+        assertThat(wrapper.putIfAbsentAsync("b", "2", 30, TimeUnit.SECONDS, 0, TimeUnit.SECONDS).toCompletableFuture().join()).isNull();
+        assertThat(wrapper.putIfAbsentAsync("b", "3", 30, TimeUnit.SECONDS, 0, TimeUnit.SECONDS).toCompletableFuture().join()).isEqualTo("2");
+
+        assertThat(map.readAllMap()).isEqualTo(Map.of("a", "1", "b", "2"));
+        assertThat(map.remainTimeToLive("a")).isBetween(1L, 30000L);
+        assertThat(map.remainTimeToLive("b")).isBetween(1L, 30000L);
         map.destroy();
     }
 

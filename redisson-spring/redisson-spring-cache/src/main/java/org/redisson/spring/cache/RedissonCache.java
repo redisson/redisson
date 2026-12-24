@@ -15,13 +15,11 @@
  */
 package org.redisson.spring.cache;
 
-import org.redisson.RedissonObject;
 import org.redisson.api.RFuture;
 import org.redisson.api.RLock;
 import org.redisson.api.RMap;
 import org.redisson.api.RMapCache;
 import org.redisson.client.RedisException;
-import org.redisson.connection.ServiceManager;
 import org.springframework.cache.Cache;
 import org.springframework.cache.support.SimpleValueWrapper;
 
@@ -29,6 +27,7 @@ import java.lang.reflect.Constructor;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -189,8 +188,7 @@ public class RedissonCache implements Cache {
                 return CompletableFuture.completedFuture((T) v);
             }
 
-            ServiceManager sm = ((RedissonObject) map).getServiceManager();
-            long randomId = sm.getRandom().nextLong();
+            long randomId = ThreadLocalRandom.current().nextLong();
 
             RLock lock = map.getLock(key);
             return lock.lockAsync(randomId).thenCompose(rr -> {

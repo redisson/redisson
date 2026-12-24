@@ -250,7 +250,7 @@ public class MapCacheNativeWrapper<K, V> implements RMapCache<K, V>, Supplier<RM
 
     @Override
     public RFuture<Boolean> fastPutAsync(K key, V value, long ttl, TimeUnit ttlUnit, long maxIdleTime, TimeUnit maxIdleUnit) {
-        throw new UnsupportedOperationException();
+        return cache.fastPutAsync(key, value, Duration.ofMillis(ttlUnit.toMillis(ttl)));
     }
 
     @Override
@@ -280,7 +280,7 @@ public class MapCacheNativeWrapper<K, V> implements RMapCache<K, V>, Supplier<RM
 
     @Override
     public RFuture<V> putIfAbsentAsync(K key, V value, long ttl, TimeUnit ttlUnit, long maxIdleTime, TimeUnit maxIdleUnit) {
-        throw new UnsupportedOperationException();
+        return cache.putIfAbsentAsync(key, value, Duration.ofMillis(ttlUnit.toMillis(ttl)));
     }
 
     @Override
