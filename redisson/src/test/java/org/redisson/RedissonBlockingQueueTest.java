@@ -1,5 +1,9 @@
 package org.redisson;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -11,6 +15,7 @@ import org.redisson.api.RQueue;
 import org.redisson.api.queue.QueueMoveElementsArgs;
 import org.redisson.api.RedissonClient;
 import org.redisson.config.Config;
+import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.ContainerState;
 import org.testcontainers.containers.GenericContainer;
 
@@ -731,6 +736,31 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         });
 
         q.unsubscribe(listenerId);
+    }
+
+    @Test
+    public void testUnsubscribeWhilePollPendingDoesNotLogError() throws InterruptedException {
+        Logger logger = (Logger) LoggerFactory.getLogger(ElementsSubscribeService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            RBlockingQueue<Integer> q = getQueue("test-unsubscribe");
+            // Function variant: the one that logs poll failures at ERROR.
+            // The queue stays empty, so the poll is still pending at unsubscribe.
+            int listenerId = q.subscribeOnElements(v -> CompletableFuture.completedFuture(null));
+
+            Thread.sleep(500);
+            q.unsubscribe(listenerId);
+
+            // On master the cancelled poll is logged at ERROR immediately and a
+            // resubscribe is scheduled 1 second later; wait past both.
+            Thread.sleep(1500);
+            assertThat(appender.list)
+                    .noneMatch(event -> event.getLevel() == Level.ERROR);
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
