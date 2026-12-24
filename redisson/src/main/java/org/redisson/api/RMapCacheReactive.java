@@ -146,7 +146,9 @@ public interface RMapCacheReactive<K, V> extends RMapReactive<K, V>, RDestroyabl
 
     /**
      * Returns the cached value or loads it from the first item emitted by the publisher.
-     * Concurrent subscriptions for equal keys on this map instance share the same load.
+     * Each subscription checks the cache before joining a load. Concurrent misses for
+     * equal keys on this map instance share one load, using the Reactor context of
+     * the subscriber that starts it.
      * The key remains locked until the loader completes, even if a subscriber cancels.
      * Use a timeout for publishers that may never complete. Empty results and
      * errors are not stored. If another writer inserts a value first, that value wins.

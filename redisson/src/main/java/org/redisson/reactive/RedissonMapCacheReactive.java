@@ -19,6 +19,7 @@ import org.reactivestreams.Publisher;
 import org.redisson.RedissonMap;
 import org.redisson.api.RMap;
 import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -42,12 +43,18 @@ public class RedissonMapCacheReactive<K, V> extends RedissonMapReactive<K, V> {
     }
 
     public Mono<V> computeIfAbsentReactive(K key, Function<? super K, ? extends Publisher<? extends V>> mappingFunction) {
-        return Mono.defer(() -> loads.computeIfAbsent(key, k ->
-                // Subscriptions on the same thread must not reenter each other's lock.
-                Mono.fromCompletionStage(() -> cache.computeIfAbsentAsync(k, cache.getServiceManager().generateValue(),
-                        keyToLoad -> Mono.<V>from(mappingFunction.apply(keyToLoad)).toFuture()))
-                    .doOnTerminate(() -> loads.remove(k))
-                    .cache()));
+        return Mono.fromCompletionStage(() -> cache.getAsync(key))
+                .switchIfEmpty(Mono.deferContextual(ctx ->
+                        loads.computeIfAbsent(key, k -> load(k, mappingFunction, ctx))));
+    }
+
+    private Mono<V> load(K key, Function<? super K, ? extends Publisher<? extends V>> mappingFunction,
+                         ContextView context) {
+        // Subscriptions on the same thread must not reenter each other's lock.
+        return Mono.fromCompletionStage(() -> cache.computeIfAbsentAsync(key, cache.getServiceManager().generateValue(),
+                        k -> Mono.<V>from(mappingFunction.apply(k)).contextWrite(context).toFuture()))
+                .doOnTerminate(() -> loads.remove(key))
+                .cache();
     }
 
 }

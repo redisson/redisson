@@ -23,6 +23,53 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class RedissonMapCacheReactiveTest extends BaseReactiveTest {
 
     @Test
+    public void testComputeIfAbsentReactiveHitDoesNotWaitForKeyLock() {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("hit");
+        sync(cache.put("key", "cached"));
+        RLockReactive lock = cache.getLock("key");
+        sync(lock.lock());
+        try {
+            String value = cache.computeIfAbsentReactive("key", k -> Mono.error(new AssertionError()))
+                    .block(Duration.ofSeconds(5));
+            assertThat(value).isEqualTo("cached");
+        } finally {
+            sync(lock.unlock());
+        }
+    }
+
+    @Test
+    public void testComputeIfAbsentReactiveHitBypassesPendingLoad() throws Exception {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("pending");
+        CountDownLatch started = new CountDownLatch(1);
+        Sinks.One<String> result = Sinks.one();
+        CompletableFuture<String> load = cache.computeIfAbsentReactive("key", k -> {
+            started.countDown();
+            return result.asMono();
+        }).toFuture();
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            sync(cache.put("key", "updated"));
+            assertThat(cache.computeIfAbsentReactive("key", k -> Mono.just("other"))
+                    .block(Duration.ofSeconds(5))).isEqualTo("updated");
+        } finally {
+            result.tryEmitValue("late");
+        }
+        assertThat(load.get(5, TimeUnit.SECONDS)).isEqualTo("updated");
+    }
+
+    @Test
+    public void testComputeIfAbsentReactivePropagatesSubscriberContext() {
+        RMapCacheReactive<String, String> cache = redisson.getMapCache("context");
+        Mono<String> load = cache.computeIfAbsentReactive("key", k ->
+                Mono.deferContextual(ctx -> Mono.just(ctx.get("tenant"))));
+        assertThat(load.contextWrite(ctx -> ctx.put("tenant", "first")).block(Duration.ofSeconds(5)))
+                .isEqualTo("first");
+        sync(cache.remove("key"));
+        assertThat(load.contextWrite(ctx -> ctx.put("tenant", "second")).block(Duration.ofSeconds(5)))
+                .isEqualTo("second");
+    }
+
+    @Test
     public void testComputeIfAbsentReactiveSharesLoad() throws Exception {
         RMapCacheReactive<String, String> cache = redisson.getMapCache("shared");
         Sinks.One<String> result = Sinks.one();
