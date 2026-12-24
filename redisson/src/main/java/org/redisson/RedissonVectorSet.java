@@ -57,7 +57,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
         VectorAddParams params = (VectorAddParams) vargs;
 
         List<Object> args = new ArrayList<>();
-        args.add(getName());
+        args.add(getRawName());
 
         if (params.getReduce() != null) {
             args.add("REDUCE");
@@ -103,7 +103,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
             args.add(params.getMaxConnections());
         }
 
-        return commandExecutor.writeAsync(getName(), StringCodec.INSTANCE, RedisCommands.VADD, args.toArray());
+        return commandExecutor.writeAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VADD, args.toArray());
     }
 
     @Override
@@ -112,7 +112,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<Integer> sizeAsync() {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VCARD, getName());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VCARD, getRawName());
     }
 
     @Override
@@ -121,7 +121,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<Integer> dimensionsAsync() {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VDIM, getName());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VDIM, getRawName());
     }
 
     @Override
@@ -130,7 +130,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<Double>> getVectorAsync(String element) {
-        return commandExecutor.readAsync(getName(), DoubleCodec.INSTANCE, RedisCommands.VEMB, getName(), element);
+        return commandExecutor.readAsync(getRawName(), DoubleCodec.INSTANCE, RedisCommands.VEMB, getRawName(), element);
     }
 
     @Override
@@ -139,7 +139,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<Object>> getRawVectorAsync(String element) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VEMB_RAW, getName(), element, "RAW");
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VEMB_RAW, getRawName(), element, "RAW");
     }
 
     @Override
@@ -148,7 +148,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public <T> RFuture<T> getAttributesAsync(String element, Class<T> clazz) {
-        return commandExecutor.readAsync(getName(), new TypedJsonJacksonCodec(clazz), RedisCommands.VGETATTR, getName(), element);
+        return commandExecutor.readAsync(getRawName(), new TypedJsonJacksonCodec(clazz), RedisCommands.VGETATTR, getRawName(), element);
     }
 
     @Override
@@ -157,7 +157,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<VectorInfo> getInfoAsync() {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VINFO, getName());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VINFO, getRawName());
     }
 
     @Override
@@ -166,7 +166,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<String>> getNeighborsAsync(String element) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VLINKS, getName(), element);
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VLINKS, getRawName(), element);
     }
 
     @Override
@@ -175,7 +175,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<ScoredEntry<String>>> getNeighborEntriesAsync(String element) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VLINKS_WITHSCORES, getName(), element, "WITHSCORES");
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VLINKS_WITHSCORES, getRawName(), element, "WITHSCORES");
     }
 
     @Override
@@ -184,7 +184,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<String> randomAsync() {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VRANDMEMBER, getName());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VRANDMEMBER, getRawName());
     }
 
     @Override
@@ -193,7 +193,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<String>> randomAsync(int count) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VRANDMEMBER_MULTI, getName(), count);
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VRANDMEMBER_MULTI, getRawName(), count);
     }
 
     @Override
@@ -202,7 +202,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<Boolean> removeAsync(String element) {
-        return commandExecutor.writeAsync(getName(), StringCodec.INSTANCE, RedisCommands.VREM, getName(), element);
+        return commandExecutor.writeAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VREM, getRawName(), element);
     }
 
     @Override
@@ -214,7 +214,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     public RFuture<Boolean> setAttributesAsync(String element, Object attributes, JsonCodec jsonCodec) {
         try {
             ByteBuf json = jsonCodec.getEncoder().encode(attributes);
-            return commandExecutor.writeAsync(getName(), StringCodec.INSTANCE, RedisCommands.VSETATTR, getName(), element, json);
+            return commandExecutor.writeAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VSETATTR, getRawName(), element, json);
         } catch (IOException e) {
             throw new IllegalArgumentException(e);
         }
@@ -231,7 +231,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
 
         List<Object> args = createArgs(prms, false, false);
 
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VSIM, args.toArray());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VSIM, args.toArray());
     }
 
     @Override
@@ -245,7 +245,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
 
         List<Object> args = createArgs(prms, true, false);
 
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VSIM_WITHSCORES, args.toArray());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VSIM_WITHSCORES, args.toArray());
     }
 
     @Override
@@ -257,7 +257,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     public RFuture<List<ScoreAttributesEntry<String>>> getSimilarEntriesWithAttributesAsync(VectorSimilarArgs vargs) {
         VectorSimilarParams prms = (VectorSimilarParams) vargs;
         List<Object> args = createArgs(prms, true, true);
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VSIM_WITHSCORESATTRIBS, args.toArray());
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VSIM_WITHSCORESATTRIBS, args.toArray());
     }
 
     @Override
@@ -266,7 +266,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<Boolean> containsAsync(String element) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VISMEMBER, getName(), element);
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VISMEMBER, getRawName(), element);
     }
 
     @Override
@@ -275,7 +275,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<String>> rangeAsync(String startElement, String endElement) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VRANGE, getName(),
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VRANGE, getRawName(),
                 rangeBound(startElement), rangeBound(endElement));
     }
 
@@ -285,7 +285,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
     }
 
     public RFuture<List<String>> rangeAsync(String startElement, String endElement, int count) {
-        return commandExecutor.readAsync(getName(), StringCodec.INSTANCE, RedisCommands.VRANGE, getName(),
+        return commandExecutor.readAsync(getRawName(), StringCodec.INSTANCE, RedisCommands.VRANGE, getRawName(),
                 rangeBound(startElement), rangeBound(endElement), count);
     }
 
@@ -359,7 +359,7 @@ public final class RedissonVectorSet extends RedissonExpirable implements RVecto
 
     private List<Object> createArgs(VectorSimilarParams prms, boolean withscores, boolean withattribs) {
         List<Object> args = new ArrayList<>();
-        args.add(getName());
+        args.add(getRawName());
 
         if (prms.getElement() != null) {
             args.add("ELE");
