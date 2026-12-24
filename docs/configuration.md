@@ -618,6 +618,12 @@ Default value: `AUTO`
 
 Defines whether to use the sharded subscription feature available in Valkey or Redis 7.0 and higher. Used by `RMapCache`, `RLocalCachedMap`, `RCountDownLatch`, `RLock`, `RPermitExpirableSemaphore`, `RSemaphore`, `RLongAdder`, `RDoubleAdder`, `Micronaut Session`, `Apache Tomcat Manager` objects.
 
+**patternSubscriptionMode**
+
+Default value: `AUTO`
+
+Defines whether to use the pattern subscription feature. In `AUTO` mode Redisson detects pattern subscription support with the `PUBSUB NUMPAT` command during cluster connection initialization. Servers which don't support pattern Pub/Sub, such as AWS ElastiCache Serverless, reject this command. Set `OFF` to disable pattern subscription without sending the detection command, or `ON` to enable it without detection.
+
 **natMapper**
 
 Default value: no mapper
@@ -1392,6 +1398,12 @@ Available values:
 Default value: `AUTO`
 
 Defines whether to use sharded subscription feature available in Valkey or Redis 7.0 and higher. Used by `RMapCache`, `RLocalCachedMap`, `RCountDownLatch`, `RLock`, `RPermitExpirableSemaphore`, `RSemaphore`, `RLongAdder`, `RDoubleAdder`, `Micronaut Session`, `Apache Tomcat Manager` objects.
+
+**patternSubscriptionMode**
+
+Default value: `AUTO`
+
+Defines whether to use the pattern subscription feature. In `AUTO` mode Redisson detects pattern subscription support with the `PUBSUB NUMPAT` command during cluster connection initialization. Servers which don't support pattern Pub/Sub, such as AWS ElastiCache Serverless, reject this command. Set `OFF` to disable pattern subscription without sending the detection command, or `ON` to enable it without detection.
 
 **replicationMode**
 
