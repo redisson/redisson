@@ -37,6 +37,16 @@ public class RedissonListMultimapCacheTest extends RedissonBaseMultimapCacheTest
     }
 
     @Test
+    public void testRemoveAllDuplicates() {
+        RMultimapCache<String, String> multimap = getMultimapCache("test");
+        multimap.putAll("1", Arrays.asList("1", "1", "2"));
+
+        assertThat(multimap.get("1").removeAll(Arrays.asList("1"))).isTrue();
+        assertThat(multimap.get("1")).containsExactly("2");
+        assertThat(multimap.get("1").removeAll(Arrays.asList("1"))).isFalse();
+    }
+
+    @Test
     public void testContainsAll() {
         RMultimapCache<String, String> multimap = getMultimapCache("test");
         multimap.put("1", "1");

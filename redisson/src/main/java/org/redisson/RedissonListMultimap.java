@@ -428,7 +428,7 @@ public class RedissonListMultimap<K, V> extends RedissonMultimap<K, V> implement
             return commandExecutor.evalWriteAsync(RedissonListMultimap.this.getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                     "local v = 0 " +
                     "for i = 2, #ARGV, 1 do "
-                        + "if redis.call('lrem', KEYS[2], 0, ARGV[i]) == 1 then "
+                        + "if redis.call('lrem', KEYS[2], 0, ARGV[i]) > 0 then "
                             + "v = 1; "
                         + "end "
                    +"end "
