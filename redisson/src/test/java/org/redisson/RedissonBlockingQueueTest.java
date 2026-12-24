@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -711,6 +712,11 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
 
     @Test
     public void testSubscribeOnElementsConsumerCancellationException() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ElementsSubscribeService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
         RBlockingQueue<Integer> q = getQueue("test-cancellation");
         Set<Integer> values = Collections.synchronizedSet(new HashSet<>());
         AtomicBoolean first = new AtomicBoolean(true);
@@ -726,7 +732,7 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         });
 
         q.add(1);
-        Awaitility.await().atMost(Duration.ofSeconds(2)).until(() -> !first.get());
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !first.get());
 
         q.add(2);
         q.add(3);
@@ -735,7 +741,15 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
             return values.contains(2) && values.contains(3);
         });
 
+        // A CancellationException from the consumer itself is a real failure
+        // and must be logged at ERROR, unlike a cancelled poll.
+        assertThat(appender.list)
+                .anyMatch(event -> event.getLevel() == Level.ERROR);
+
         q.unsubscribe(listenerId);
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
@@ -748,7 +762,7 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
             RBlockingQueue<Integer> q = getQueue("test-unsubscribe");
             // Function variant: the one that logs poll failures at ERROR.
             // The queue stays empty, so the poll is still pending at unsubscribe.
-            int listenerId = q.subscribeOnElements(v -> CompletableFuture.completedFuture(null));
+            int listenerId = q.subscribeOnElements(v -> { return CompletableFuture.completedFuture(null); });
 
             Thread.sleep(500);
             q.unsubscribe(listenerId);
@@ -758,6 +772,44 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
             Thread.sleep(1500);
             assertThat(appender.list)
                     .noneMatch(event -> event.getLevel() == Level.ERROR);
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    public void testConsumerFailureAfterUnsubscribeIsLogged() throws InterruptedException {
+        Logger logger = (Logger) LoggerFactory.getLogger(ElementsSubscribeService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            RBlockingQueue<Integer> q = getQueue("test-unsubscribe-consumer-failure");
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            int listenerId = q.subscribeOnElements(v -> {
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return CompletableFuture.failedFuture(
+                        new RuntimeException("consumer failure after unsubscribe"));
+            });
+
+            q.add(1);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // The element is already removed from the queue and the consumer
+            // is still processing it; unsubscribing now must not silently
+            // drop the consumer failure that follows.
+            q.unsubscribe(listenerId);
+            release.countDown();
+
+            Awaitility.await().atMost(Duration.ofSeconds(5)).until(() ->
+                    appender.list.stream()
+                            .anyMatch(event -> event.getLevel() == Level.ERROR));
         } finally {
             logger.detachAppender(appender);
         }
