@@ -28,13 +28,69 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.AbstractMap;
 
 public class RedissonMapTest extends BaseMapTest {
+
+    @Test
+    public void testLoadAllLimitsConcurrentLoads() throws Exception {
+        CountDownLatch firstTwo = new CountDownLatch(2);
+        CountDownLatch third = new CountDownLatch(3);
+        CountDownLatch release = new CountDownLatch(1);
+        MapLoader<Integer, Integer> loader = new MapLoader<Integer, Integer>() {
+            @Override
+            public Integer load(Integer key) {
+                firstTwo.countDown();
+                third.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Loader was not released");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                return key;
+            }
+
+            @Override
+            public Iterable<Integer> loadAllKeys() {
+                return Arrays.asList(1, 2, 3, 4, 5);
+            }
+        };
+        RMap<Integer, Integer> map = redisson.getMap(org.redisson.api.options.MapOptions
+                .<Integer, Integer>name("limited").loader(loader));
+        CompletableFuture<Void> result = map.loadAllAsync(true, 2).toCompletableFuture();
+        try {
+            assertThat(firstTwo.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(third.await(500, TimeUnit.MILLISECONDS)).isFalse();
+        } finally {
+            release.countDown();
+        }
+        result.get(10, TimeUnit.SECONDS);
+        assertThat(map.readAllValues()).containsExactlyInAnyOrder(1, 2, 3, 4, 5);
+    }
+
+    @Test
+    public void testLoadAllExplicitKeysSkipsNullAndKeepsExistingValues() {
+        RMap<Integer, Integer> map = getLoaderTestMap("specified", Map.of(1, 10, 2, 20, 3, 30));
+        map.put(1, 100);
+        map.loadAll(new LinkedHashSet<>(Arrays.asList(1, null, 2)), false, 1);
+        assertThat(map.readAllMap()).containsExactlyInAnyOrderEntriesOf(Map.of(1, 100, 2, 20));
+    }
+
+    @Test
+    public void testLoadAllRejectsNonPositiveParallelism() {
+        RMap<Integer, Integer> map = getLoaderTestMap("invalid", Map.of(1, 10));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> map.loadAllAsync(true, 0));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> map.loadAllAsync(Set.of(1), true, -1));
+    }
 
     @Test
     public void testAddAndGetMixedNumberTypes() {

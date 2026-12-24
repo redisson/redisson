@@ -86,7 +86,7 @@ public interface RMapAsync<K, V> extends RExpirableAsync {
      * Loads all map entries to this Redis map using {@link org.redisson.api.map.MapLoader}.
      * 
      * @param replaceExistingValues - <code>true</code> if existed values should be replaced, <code>false</code> otherwise.  
-     * @param parallelism - parallelism level, used to increase speed of process execution
+     * @param parallelism maximum number of keys loaded concurrently by this invocation
      * @return void
      */
     RFuture<Void> loadAllAsync(boolean replaceExistingValues, int parallelism);
@@ -96,7 +96,7 @@ public interface RMapAsync<K, V> extends RExpirableAsync {
      * 
      * @param keys - map keys
      * @param replaceExistingValues - <code>true</code> if existed values should be replaced, <code>false</code> otherwise.
-     * @param parallelism - parallelism level, used to increase speed of process execution
+     * @param parallelism maximum number of keys loaded concurrently by this invocation
      * @return void
      */
     RFuture<Void> loadAllAsync(Set<? extends K> keys, boolean replaceExistingValues, int parallelism);

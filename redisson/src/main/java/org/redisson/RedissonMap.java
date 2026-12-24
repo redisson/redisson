@@ -1267,7 +1267,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
             return loadAllAsync(options.getLoaderAsync().loadAllKeys(), replaceExistingValues, parallelism);
         }
 
-        return loadAllAsync(() -> options.getLoader().loadAllKeys().spliterator(), replaceExistingValues, parallelism);
+        return loadAllAsync(() -> options.getLoader().loadAllKeys().iterator(), replaceExistingValues, parallelism);
     }
 
     RFuture<Void> loadAllAsync(AsyncIterator<K> iterator, boolean replaceExistingValues, int parallelism) {
@@ -1311,32 +1311,31 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
 
     }
 
-    private RFuture<Void> loadAllAsync(Supplier<Spliterator<K>> supplier, boolean replaceExistingValues, int parallelism) {
-        ForkJoinPool customThreadPool = new ForkJoinPool(parallelism);
-        CompletableFuture<Void> result = new CompletableFuture<>();
-        customThreadPool.submit(() -> {
-            try {
-                Stream<K> s = StreamSupport.stream(supplier.get(), true);
-                List<CompletableFuture<?>> r = s.filter(k -> k != null)
-                        .map(k -> {
-                            return loadValue(k, replaceExistingValues).thenApply(v -> null);
-                        }).collect(Collectors.toList());
-
-                CompletableFuture<Void> ff = CompletableFuture.allOf(r.toArray(new CompletableFuture[0]));
-                ff.whenComplete((v, e) -> {
-                    customThreadPool.shutdown();
-                    if (e != null) {
-                        result.completeExceptionally(e);
-                        return;
-                    }
-                    result.complete(v);
-                });
-            } catch (Exception e) {
-                result.completeExceptionally(e);
-            }
-        });
-
+    private RFuture<Void> loadAllAsync(Supplier<Iterator<? extends K>> supplier, boolean replaceExistingValues, int parallelism) {
+        if (parallelism < 1) {
+            throw new IllegalArgumentException("parallelism must be positive");
+        }
+        CompletionStage<Void> result = CompletableFuture.completedFuture(null)
+                .thenComposeAsync(v -> loadBatch(supplier.get(), replaceExistingValues, parallelism),
+                        getServiceManager().getExecutor());
         return new CompletableFutureWrapper<>(result);
+    }
+
+    private CompletionStage<Void> loadBatch(Iterator<? extends K> iterator, boolean replaceExistingValues, int parallelism) {
+        // Bound outstanding loads, not just the threads submitting them.
+        List<CompletableFuture<V>> loads = new ArrayList<>();
+        while (loads.size() < parallelism && iterator.hasNext()) {
+            K key = iterator.next();
+            if (key != null) {
+                loads.add(loadValue(key, replaceExistingValues));
+            }
+        }
+        CompletableFuture<Void> batch = CompletableFuture.allOf(loads.toArray(new CompletableFuture[0]));
+        if (loads.size() < parallelism) {
+            return batch;
+        }
+        return batch.thenComposeAsync(v -> loadBatch(iterator, replaceExistingValues, parallelism),
+                getServiceManager().getExecutor());
     }
 
     protected CompletionStage<Map<K, V>> loadAllMapAsync(Spliterator<K> spliterator, boolean replaceExistingValues, int parallelism, long threadId) {
@@ -1382,7 +1381,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
     
     @Override
     public RFuture<Void> loadAllAsync(Set<? extends K> keys, boolean replaceExistingValues, int parallelism) {
-        return loadAllAsync(() -> (Spliterator<K>) keys.spliterator(), replaceExistingValues, parallelism);
+        return loadAllAsync(keys::iterator, replaceExistingValues, parallelism);
     }
 
     @Override
