@@ -70,5 +70,18 @@ public class TransactionalBean {
 
         transactionalBean2.testPropagationRequiredWithException();
     }
+
+    @Transactional
+    public void testPropagationRequiredWithCaughtException() {
+        RTransaction transaction = transactionManager.getCurrentTransaction();
+        transaction.getMap("tr6").put("1", "0");
+
+        try {
+            transactionalBean2.testPropagationRequiredWithException();
+            Assertions.fail();
+        } catch (IllegalStateException e) {
+            // skip
+        }
+    }
     
 }

@@ -25,6 +25,7 @@ import org.redisson.api.RTransaction;
 public class RedissonTransactionHolder {
 
     private RTransaction transaction;
+    private boolean rollbackOnly;
 
     public RTransaction getTransaction() {
         return transaction;
@@ -32,6 +33,14 @@ public class RedissonTransactionHolder {
 
     public void setTransaction(RTransaction transaction) {
         this.transaction = transaction;
+    }
+
+    public boolean isRollbackOnly() {
+        return rollbackOnly;
+    }
+
+    public void setRollbackOnly(boolean rollbackOnly) {
+        this.rollbackOnly = rollbackOnly;
     }
     
 }

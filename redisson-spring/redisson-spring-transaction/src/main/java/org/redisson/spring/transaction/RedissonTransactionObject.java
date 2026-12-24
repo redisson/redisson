@@ -24,7 +24,6 @@ import org.springframework.transaction.support.SmartTransactionObject;
  */
 public class RedissonTransactionObject implements SmartTransactionObject {
 
-    private boolean isRollbackOnly;
     private RedissonTransactionHolder transactionHolder;
 
     public RedissonTransactionHolder getTransactionHolder() {
@@ -36,12 +35,12 @@ public class RedissonTransactionObject implements SmartTransactionObject {
     }
 
     public void setRollbackOnly(boolean isRollbackOnly) {
-        this.isRollbackOnly = isRollbackOnly;
+        transactionHolder.setRollbackOnly(isRollbackOnly);
     }
     
     @Override
     public boolean isRollbackOnly() {
-        return isRollbackOnly;
+        return transactionHolder != null && transactionHolder.isRollbackOnly();
     }
 
     @Override

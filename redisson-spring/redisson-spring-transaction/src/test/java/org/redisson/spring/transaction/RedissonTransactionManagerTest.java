@@ -7,6 +7,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.transaction.UnexpectedRollbackException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -63,5 +64,18 @@ public class RedissonTransactionManagerTest {
 
     }
 
+    @Test
+    public void testRollbackOnlyByParticipatingTransaction() {
+        Assertions.assertThrows(UnexpectedRollbackException.class, () -> {
+            transactionalBean.testPropagationRequiredWithCaughtException();
+        });
+
+        assertThat(redisson.getMap("tr6").isExists()).isFalse();
+        assertThat(redisson.getMap("tr5").isExists()).isFalse();
+
+        // next transaction isn't affected
+        transactionalBean.testPropagationRequired();
+        assertThat(redisson.getMap("tr3").get("2")).isEqualTo("4");
+    }
     
 }
