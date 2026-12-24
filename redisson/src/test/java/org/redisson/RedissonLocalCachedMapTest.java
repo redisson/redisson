@@ -6,6 +6,8 @@ import org.awaitility.Awaitility;
 import org.awaitility.Durations;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.redisson.api.RLocalCachedMap;
 import org.redisson.api.RMap;
 import org.redisson.api.RTransaction;
@@ -952,6 +954,50 @@ public class RedissonLocalCachedMapTest extends BaseMapTest {
             map2.put("key" + i, "value" + i);
             String cachedValue = map2.get("key" + i);
             assertThat(cachedValue).isEqualTo("value" + i);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ReconnectionStrategy.class, names = {"CLEAR", "LOAD"})
+    public void testAddAndGetUpdatesOtherLocalCaches(ReconnectionStrategy strategy) throws Exception {
+        Codec codec = new CompositeCodec(redisson.getConfig().getCodec(), DoubleCodec.INSTANCE);
+        LocalCachedMapOptions<String, Double> options = LocalCachedMapOptions.<String, Double>name("increments")
+                .codec(codec).syncStrategy(SyncStrategy.UPDATE).reconnectionStrategy(strategy);
+        RLocalCachedMap<String, Double> writer = redisson.getLocalCachedMap(options);
+        RLocalCachedMap<String, Double> reader = redisson.getLocalCachedMap(options);
+        try {
+            Map<String, Double> cached = reader.getCachedMap();
+            assertThat(writer.addAndGetAsync("count", 12.5).get(5, TimeUnit.SECONDS)).isEqualTo(12.5);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(cached.get("count")).isEqualTo(12.5));
+
+            assertThat(writer.addAndGet("count", -13.75)).isEqualTo(-1.25);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(cached.get("count")).isEqualTo(-1.25));
+            assertThat(redisson.getMap("increments", codec).get("count")).isEqualTo(-1.25);
+        } finally {
+            reader.destroy();
+            writer.destroy();
+        }
+    }
+
+    @Test
+    public void testAddAndGetInvalidatesOtherLocalCaches() {
+        LocalCachedMapOptions<String, Integer> options = LocalCachedMapOptions.<String, Integer>name("increments")
+                .codec(new CompositeCodec(StringCodec.INSTANCE, IntegerCodec.INSTANCE))
+                .syncStrategy(SyncStrategy.INVALIDATE);
+        RLocalCachedMap<String, Integer> writer = redisson.getLocalCachedMap(options);
+        RLocalCachedMap<String, Integer> reader = redisson.getLocalCachedMap(options);
+        try {
+            reader.put("count", 10);
+            assertThat(reader.getCachedMap().get("count")).isEqualTo(10);
+            assertThat(writer.addAndGet("count", 2)).isEqualTo(12);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(reader.getCachedMap()).doesNotContainKey("count"));
+            assertThat(reader.get("count")).isEqualTo(12);
+        } finally {
+            reader.destroy();
+            writer.destroy();
         }
     }
 

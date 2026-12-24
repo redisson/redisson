@@ -813,21 +813,29 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     protected RFuture<V> addAndGetOperationAsync(K key, Number value) {
         ByteBuf keyState = encodeMapKey(key);
         CacheKey cacheKey = localCacheView.toCacheKey(keyState);
-        ByteBuf msg = encode(new LocalCachedMapInvalidate(instanceId, cacheKey.getKeyHash()));
+        // Encode the update header here. Lua appends the key and the exact value stored by
+        // HINCRBYFLOAT, each prefixed with a big-endian length as in LocalCachedMessageCodec.
+        boolean update = syncStrategy == SyncStrategy.UPDATE;
+        ByteBuf msg = update ? encode(new LocalCachedMapUpdate(instanceId, Collections.emptyList()))
+                             : encode(new LocalCachedMapInvalidate(instanceId, cacheKey.getKeyHash()));
         byte[] entryId = generateLogEntryId(cacheKey.getKeyHash());
 
         RFuture<V> future = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, new RedisCommand<Object>("EVAL", new NumberConvertor(value.getClass())),
                 "local result = redis.call('HINCRBYFLOAT', KEYS[1], ARGV[1], ARGV[2]); "
-              + "if ARGV[3] == '1' then "
-                   + "redis.call(ARGV[7], KEYS[2], ARGV[4]); "
-              + "end;"
               + "if ARGV[3] == '2' then "
                    + "redis.call('zadd', KEYS[3], ARGV[5], ARGV[6]);"
-                   + "redis.call(ARGV[7], KEYS[2], ARGV[4]); "
+              + "end;"
+              + "if ARGV[3] ~= '0' then "
+                   + "local msg = ARGV[4]; "
+                   + "if ARGV[8] == '1' then "
+                        + "msg = msg .. struct.pack('>I4c0I4c0', #ARGV[1], ARGV[1], #result, result); "
+                   + "end; "
+                   + "redis.call(ARGV[7], KEYS[2], msg); "
               + "end;"
               + "return result; ",
               Arrays.asList(getRawName(), listener.getInvalidationTopicName(), listener.getUpdatesLogName()),
-              keyState, new BigDecimal(value.toString()).toPlainString(), invalidateEntryOnChange, msg, System.currentTimeMillis(), entryId, publishCommand);
+              keyState, new BigDecimal(value.toString()).toPlainString(), invalidateEntryOnChange, msg,
+              System.currentTimeMillis(), entryId, publishCommand, update ? 1 : 0);
 
         CompletionStage<V> f = future.thenApply(res -> {
             if (res != null) {
