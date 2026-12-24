@@ -90,6 +90,10 @@ public class RedissonMapTest extends BaseMapTest {
         RMap<Integer, Integer> map = getLoaderTestMap("invalid", Map.of(1, 10));
         Assertions.assertThrows(IllegalArgumentException.class, () -> map.loadAllAsync(true, 0));
         Assertions.assertThrows(IllegalArgumentException.class, () -> map.loadAllAsync(Set.of(1), true, -1));
+
+        RMap<Integer, Integer> asyncMap = getLoaderAsyncTestMap("invalidAsync", Map.of());
+        Assertions.assertThrows(IllegalArgumentException.class, () -> asyncMap.loadAllAsync(true, 0));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> asyncMap.loadAllAsync(false, -1));
     }
 
     @Test

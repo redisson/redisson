@@ -1262,6 +1262,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         if (hasNoLoader()) {
             throw new NullPointerException("MapLoader isn't defined");
         }
+        checkParallelism(parallelism);
 
         if (options.getLoaderAsync() != null) {
             return loadAllAsync(options.getLoaderAsync().loadAllKeys(), replaceExistingValues, parallelism);
@@ -1311,10 +1312,13 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
 
     }
 
-    private RFuture<Void> loadAllAsync(Supplier<Iterator<? extends K>> supplier, boolean replaceExistingValues, int parallelism) {
+    private static void checkParallelism(int parallelism) {
         if (parallelism < 1) {
             throw new IllegalArgumentException("parallelism must be positive");
         }
+    }
+
+    private RFuture<Void> loadAllAsync(Supplier<Iterator<? extends K>> supplier, boolean replaceExistingValues, int parallelism) {
         CompletionStage<Void> result = CompletableFuture.completedFuture(null)
                 .thenComposeAsync(v -> loadBatch(supplier.get(), replaceExistingValues, parallelism),
                         getServiceManager().getExecutor());
@@ -1381,6 +1385,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
     
     @Override
     public RFuture<Void> loadAllAsync(Set<? extends K> keys, boolean replaceExistingValues, int parallelism) {
+        checkParallelism(parallelism);
         return loadAllAsync(keys::iterator, replaceExistingValues, parallelism);
     }
 
