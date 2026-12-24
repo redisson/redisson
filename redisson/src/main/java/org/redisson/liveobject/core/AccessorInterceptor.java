@@ -102,7 +102,7 @@ public class AccessorInterceptor {
 
             Object result = liveMap.get(fieldName);
             if (result == null) {
-                RObject ar = commandExecutor.getObjectBuilder().createObject(((RLiveObject) me).getLiveObjectId(), me.getClass().getSuperclass(), fieldType, fieldName);
+                RObject ar = commandExecutor.getObjectBuilder().createObjectIfNeeded(id, entityClass, fieldType, fieldName);
                 if (ar != null) {
                     commandExecutor.getObjectBuilder().store(ar, fieldName, liveMap);
                     if (isCollectionIndex && ar instanceof Collection) {

@@ -17,7 +17,9 @@ package org.redisson.liveobject.core;
 
 import org.redisson.*;
 import org.redisson.api.*;
+import org.redisson.api.annotation.RCascade;
 import org.redisson.api.annotation.REntity;
+import org.redisson.api.annotation.REntity.TransformationMode;
 import org.redisson.api.annotation.RObjectField;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.protocol.ScoredEntry;
@@ -109,6 +111,18 @@ public class RedissonObjectBuilder {
         liveMap.fastPut(fieldName, ar);
     }
     
+    public RObject createObjectIfNeeded(Object id, Class<?> clazz, Class<?> fieldType, String fieldName) {
+        // Only implicit conversions are disabled. Explicit Redisson fields still need a backing object.
+        if ((Map.class.isAssignableFrom(fieldType) || Collection.class.isAssignableFrom(fieldType))
+                && !RObject.class.isAssignableFrom(fieldType)
+                && ClassUtils.getAnnotation(clazz, REntity.class).fieldTransformation() == TransformationMode.IMPLEMENTATION_BASED
+                && ClassUtils.getAnnotation(clazz, fieldName, RCascade.class) == null
+                && ClassUtils.getAnnotation(clazz, fieldName, RObjectField.class) == null) {
+            return null;
+        }
+        return createObject(id, clazz, fieldType, fieldName);
+    }
+
     public RObject createObject(Object id, Class<?> clazz, Class<?> fieldType, String fieldName) {
         Class<? extends RObject> mappedClass = getMappedClass(fieldType);
         try {

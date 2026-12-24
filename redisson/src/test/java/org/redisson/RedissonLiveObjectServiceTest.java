@@ -1917,6 +1917,14 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
         private String value;
         private String code;
         private Object content;
+        private Map<String, Integer> counts;
+        private RMap<String, Integer> sharedCounts;
+
+        @RObjectField(codec = JsonJacksonCodec.class)
+        private Map<String, Integer> encodedCounts;
+
+        @RCascade(RCascadeType.ALL)
+        private List<Order> orders;
 
         @RId(generator = UUIDGenerator.class)
         private Serializable id;
@@ -1926,6 +1934,26 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
         
         public TestClassNoTransformation(Serializable id) {
             this.id = id;
+        }
+
+        public Map<String, Integer> getCounts() {
+            return counts;
+        }
+
+        public void setCounts(Map<String, Integer> counts) {
+            this.counts = counts;
+        }
+
+        public RMap<String, Integer> getSharedCounts() {
+            return sharedCounts;
+        }
+
+        public Map<String, Integer> getEncodedCounts() {
+            return encodedCounts;
+        }
+
+        public List<Order> getOrders() {
+            return orders;
         }
 
         public Serializable getId() {
@@ -1978,6 +2006,44 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
             return hash;
         }
 
+    }
+
+    @Test
+    public void testNoTransformationOnAttach() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.attach(new TestClassNoTransformation("empty"));
+
+        assertThat(attached.getCounts()).isNull();
+        assertThat(service.get(TestClassNoTransformation.class, "empty")).isNull();
+    }
+
+    @Test
+    public void testNoTransformationPreservesExplicitRedissonFields() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.attach(new TestClassNoTransformation("explicit"));
+
+        assertThat(attached.getSharedCounts()).isNotNull();
+        assertThat(attached.getEncodedCounts()).isInstanceOf(RMap.class);
+        assertThat(attached.getOrders()).isInstanceOf(RList.class);
+    }
+
+    @Test
+    public void testNoTransformationOnPersistAndMerge() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation entity = new TestClassNoTransformation("counts");
+        entity.setCounts(new HashMap<>());
+        entity.getCounts().put("first", 1);
+        service.persist(entity);
+
+        TestClassNoTransformation loaded = service.get(TestClassNoTransformation.class, "counts");
+        assertThat(loaded.getCounts()).isInstanceOf(HashMap.class).isEqualTo(entity.getCounts());
+
+        entity.getCounts().put("second", 2);
+        entity.setContent(new ArrayList<>(Arrays.asList("a", "b")));
+        service.merge(entity);
+        loaded = service.get(TestClassNoTransformation.class, "counts");
+        assertThat(loaded.getCounts()).isInstanceOf(HashMap.class).isEqualTo(entity.getCounts());
+        assertThat(loaded.getContent()).isInstanceOf(ArrayList.class).isEqualTo(entity.getContent());
     }
 
     @Test
