@@ -995,7 +995,7 @@ public final class ServiceManager {
         int start = key.indexOf('{');
 
         if (start != -1) {
-            int end = key.indexOf('}');
+            int end = key.indexOf('}', start + 1);
 
             if (end != -1 && start + 1 < end) {
                 key = key.substring(start + 1, end);
@@ -1010,10 +1010,10 @@ public final class ServiceManager {
             return 0;
         }
 
-        int start = indexOfByte(key, (byte) '{');
+        int start = indexOfByte(key, (byte) '{', 0);
 
         if (start != -1) {
-            int end = indexOfByte(key, (byte) '}');
+            int end = indexOfByte(key, (byte) '}', start + 1);
 
             if (end != -1 && start + 1 < end) {
                 key = java.util.Arrays.copyOfRange(key, start + 1, end);
@@ -1041,8 +1041,8 @@ public final class ServiceManager {
         return CRC16.crc16(key) % MasterSlaveConnectionManager.MAX_SLOT;
     }
 
-    private static int indexOfByte(byte[] array, byte element) {
-        for (int i = 0; i < array.length; i++) {
+    private static int indexOfByte(byte[] array, byte element, int fromIndex) {
+        for (int i = fromIndex; i < array.length; i++) {
             if (array[i] == element) {
                 return i;
             }

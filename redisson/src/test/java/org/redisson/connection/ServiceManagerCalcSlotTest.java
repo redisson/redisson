@@ -84,6 +84,9 @@ class ServiceManagerCalcSlotTest {
         "foo.{bar}.baz,           bar,                5061",
         "{key}:1,                 key,                12539",
         "{key}:2,                 key,                12539",
+        "foo}{bar},               bar,                5061",
+        "}{foo}.bar,              foo,                12182",
+        "a}b{key}:1,              key,                12539",
     })
     void calcSlotHashTagUsesTagContentForSlot(String keyWithTag, String tagContent, int expectedSlot) {
         assertThat(serviceManager.calcSlot(keyWithTag))
@@ -134,6 +137,8 @@ class ServiceManagerCalcSlotTest {
         "{}",
         "{",
         "{key}:1",
+        "foo}{bar}",
+        "}{foo}.bar",
     })
     void calcSlotAllOverloadsReturnSameSlot(String key) {
         byte[] bytes = key.getBytes(StandardCharsets.UTF_8);
