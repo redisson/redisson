@@ -292,6 +292,72 @@ public class RedissonMapCacheTest extends BaseMapTest {
     }
 
     @Test
+    public void testLoaderTimeToLive() {
+        Map<String, String> source = new ConcurrentHashMap<>();
+        source.put("key", "first");
+        Map<String, String> writes = new ConcurrentHashMap<>();
+        RMapCache<String, String> map = redisson.getMapCache(
+                org.redisson.api.options.MapCacheOptions.<String, String>name("test")
+                        .loader(createMapLoader(source))
+                        .writer(createMapWriter(writes))
+                        .loaderTimeToLive(Duration.ofSeconds(1)));
+
+        assertThat(map.get("key")).isEqualTo("first");
+        source.put("key", "second");
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(map.get("key")).isEqualTo("second"));
+        assertThat(writes).isEmpty();
+
+        map.put("manual", "value");
+        assertThat(map.remainTimeToLive("manual")).isEqualTo(-1);
+        assertThat(writes).isEqualTo(Collections.singletonMap("manual", "value"));
+    }
+
+    @Test
+    public void testLoaderTimeToLiveAsync() {
+        RMapCache<String, String> map = redisson.getMapCache("test", MapCacheOptions.<String, String>defaults()
+                .loaderAsync(createMapLoaderAsync(Collections.singletonMap("key", "loaded")))
+                .loaderTimeToLive(Duration.ofSeconds(30)));
+
+        map.put("key", "old");
+        map.loadAll(Collections.singleton("key"), true, 1);
+        assertThat(map.get("key")).isEqualTo("loaded");
+        assertThat(map.remainTimeToLive("key")).isBetween(1L, 30000L);
+    }
+
+    @Test
+    public void testLoaderTimeToLiveReactiveClients() {
+        org.redisson.api.options.MapCacheOptions<String, String> options =
+                org.redisson.api.options.MapCacheOptions.<String, String>name("test")
+                        .loader(createMapLoader(Map.of("reactor", "one", "rx", "two")))
+                        .loaderTimeToLive(Duration.ofSeconds(30));
+
+        RMapCacheReactive<String, String> reactive = redisson.reactive().getMapCache(options);
+        assertThat(reactive.get("reactor").block(Duration.ofSeconds(5))).isEqualTo("one");
+        assertThat(reactive.remainTimeToLive("reactor").block(Duration.ofSeconds(5))).isBetween(1L, 30000L);
+
+        RMapCacheRx<String, String> rx = redisson.rxJava().getMapCache(options);
+        assertThat(rx.get("rx").timeout(5, TimeUnit.SECONDS).blockingGet()).isEqualTo("two");
+        assertThat(rx.remainTimeToLive("rx").timeout(5, TimeUnit.SECONDS).blockingGet()).isBetween(1L, 30000L);
+    }
+
+    @Test
+    public void testLoaderTimeToLiveDefaultsToNoExpiration() {
+        RMapCache<String, String> map = redisson.getMapCache(
+                org.redisson.api.options.MapCacheOptions.<String, String>name("test")
+                        .loader(createMapLoader(Collections.singletonMap("key", "loaded"))));
+        assertThat(map.get("key")).isEqualTo("loaded");
+        assertThat(map.remainTimeToLive("key")).isEqualTo(-1);
+    }
+
+    @Test
+    public void testLoaderTimeToLiveRejectsInvalidDurations() {
+        Assertions.assertThrows(IllegalArgumentException.class, () ->
+                org.redisson.api.options.MapCacheOptions.name("test").loaderTimeToLive(Duration.ofMillis(-1)));
+        Assertions.assertThrows(IllegalArgumentException.class, () ->
+                MapCacheOptions.defaults().loaderTimeToLive(Duration.ofNanos(1)));
+    }
+
+    @Test
     public void testSizeInMemory() {
         RMapCache<Integer, Integer> map = redisson.getMapCache("test");
         for (int i = 0; i < 10; i++) {

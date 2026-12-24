@@ -450,6 +450,17 @@ RLocalCachedMap<K, V> map = redisson.getLocalCachedMap("test", options);
 RLocalCachedMapCache<K, V> map = redisson.getLocalCachedMapCache("test", mcoptions);
 ```
 
+By default, entries that `MapLoader` or `MapLoaderAsync` loads into an `RMapCache` never expire.
+Use `loaderTimeToLive` to set a TTL on each loaded entry, including entries loaded by `loadAll`.
+After an entry expires, the next read loads it again. Explicit writes keep their own expiration settings.
+
+```java
+RMapCache<String, String> students = redisson.getMapCache(
+        org.redisson.api.options.MapCacheOptions.<String, String>name("students")
+                .loader(mapLoader)
+                .loaderTimeToLive(Duration.ofMinutes(5)));
+```
+
 **Write-through (synchronous) strategy**
 
 When the Map entry is being updated method won't return until 
