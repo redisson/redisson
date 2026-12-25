@@ -1942,6 +1942,10 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     // readers ignore it. An explicit expiry repacks the value without the trailer.
     private RFuture<V> putOperationAsync(K key, V value, long ttlTimeout, long maxIdleTimeout,
             long maxIdleDelta, boolean loaded) {
+        String marker = "";
+        if (loaded) {
+            marker = "value = value .. 'L'; ";
+        }
         String name = getRawName(key);
         RFuture<V> future = commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_MAP_VALUE,
                 "local insertable = false; "
@@ -2016,7 +2020,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "end; "
 
                         + "local value = struct.pack('dLc0', ARGV[4], string.len(ARGV[6]), ARGV[6]); "
-                        + (loaded ? "value = value .. 'L'; " : "")
+                        + marker
                         + "redis.call('hset', KEYS[1], ARGV[5], value); "
 
                         + "if insertable == true then "
