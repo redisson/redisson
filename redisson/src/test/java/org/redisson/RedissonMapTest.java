@@ -10,6 +10,7 @@ import org.redisson.api.MapOptions.WriteMode;
 import org.redisson.api.RMap;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.map.MapLoader;
+import org.redisson.api.map.MapLoaderAsync;
 import org.redisson.api.map.MapWriter;
 import org.redisson.api.listener.MapIncrListener;
 import org.redisson.api.listener.MapPutListener;
@@ -37,6 +38,107 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.AbstractMap;
 
 public class RedissonMapTest extends BaseMapTest {
+
+    @Test
+    public void testLoadAllRefillsFreedSlot() throws Exception {
+        checkLoadAllRefillsFreedSlot(true);
+        checkLoadAllRefillsFreedSlot(false);
+    }
+
+    private void checkLoadAllRefillsFreedSlot(boolean explicitKeys) throws Exception {
+        Map<Integer, Integer> values = new LinkedHashMap<>();
+        values.put(1, 1);
+        values.put(2, 2);
+        values.put(3, 3);
+        CompletableFuture<Integer> slow = new CompletableFuture<>();
+        CountDownLatch third = new CountDownLatch(1);
+        MapLoaderAsync<Integer, Integer> loader = new MapLoaderAsync<Integer, Integer>() {
+            @Override
+            public CompletionStage<Integer> load(Integer key) {
+                if (key == 3) {
+                    third.countDown();
+                }
+                return key == 1 ? slow : CompletableFuture.completedFuture(key);
+            }
+
+            @Override
+            public AsyncIterator<Integer> loadAllKeys() {
+                return createMapLoaderAsync(values).loadAllKeys();
+            }
+        };
+        RMap<Integer, Integer> map = redisson.getMap(org.redisson.api.options.MapOptions
+                .<Integer, Integer>name("refill" + explicitKeys).loaderAsync(loader));
+        CompletableFuture<Void> result = (explicitKeys ? map.loadAllAsync(values.keySet(), true, 2)
+                : map.loadAllAsync(true, 2)).toCompletableFuture();
+        try {
+            assertThat(third.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(result).isNotDone();
+        } finally {
+            slow.complete(1);
+        }
+        result.get(5, TimeUnit.SECONDS);
+        assertThat(map.size()).isEqualTo(3);
+    }
+
+    @Test
+    public void testLoadAllDoesNotRequireSharedExecutor() throws Exception {
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        RedissonClient client = Redisson.create(new Config(redisson.getConfig()).setExecutor(executor));
+        try {
+            RMap<Integer, Integer> map = client.getMap(org.redisson.api.options.MapOptions
+                    .<Integer, Integer>name("fromExecutor").loader(createMapLoader(Map.of(1, 10, 2, 20))));
+            java.util.concurrent.Future<?> result = executor.submit(() -> map.loadAll(true, 1));
+            try {
+                result.get(5, TimeUnit.SECONDS);
+                assertThat(map.size()).isEqualTo(2);
+            } finally {
+                result.cancel(true);
+            }
+        } finally {
+            client.shutdown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testConcurrentLoadAllSerializesRefreshOfSameKey() throws Exception {
+        CompletableFuture<Integer> first = new CompletableFuture<>();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch second = new CountDownLatch(1);
+        MapLoaderAsync<Integer, Integer> loader = new MapLoaderAsync<Integer, Integer>() {
+            @Override
+            public CompletionStage<Integer> load(Integer key) {
+                if (started.getCount() != 0) {
+                    started.countDown();
+                    return first;
+                }
+                second.countDown();
+                return CompletableFuture.completedFuture(2);
+            }
+
+            @Override
+            public AsyncIterator<Integer> loadAllKeys() {
+                return createMapLoaderAsync(Map.of(1, 1)).loadAllKeys();
+            }
+        };
+        RedissonClient client = Redisson.create(new Config(redisson.getConfig()).setThreads(1));
+        try {
+            RMap<Integer, Integer> map = client.getMap(org.redisson.api.options.MapOptions
+                    .<Integer, Integer>name("refresh").loaderAsync(loader));
+            CompletableFuture<Void> a = map.loadAllAsync(Set.of(1), true, 1).toCompletableFuture();
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            CompletableFuture<Void> b = map.loadAllAsync(Set.of(1), true, 1).toCompletableFuture();
+            try {
+                assertThat(second.await(500, TimeUnit.MILLISECONDS)).isFalse();
+            } finally {
+                first.complete(1);
+            }
+            CompletableFuture.allOf(a, b).get(5, TimeUnit.SECONDS);
+            assertThat(map.get(1)).isEqualTo(2);
+        } finally {
+            client.shutdown();
+        }
+    }
 
     @Test
     public void testLoadAllLimitsConcurrentLoads() throws Exception {
@@ -83,6 +185,33 @@ public class RedissonMapTest extends BaseMapTest {
         map.put(1, 100);
         map.loadAll(new LinkedHashSet<>(Arrays.asList(1, null, 2)), false, 1);
         assertThat(map.readAllMap()).containsExactlyInAnyOrderEntriesOf(Map.of(1, 100, 2, 20));
+    }
+
+    @Test
+    public void testLoadAllSkipsNullAsyncKeyAndContinues() throws Exception {
+        Map<Integer, Integer> values = new LinkedHashMap<>();
+        values.put(null, 0);
+        for (int i = 1; i <= 256; i++) {
+            values.put(i, i);
+        }
+        RMap<Integer, Integer> map = getLoaderAsyncTestMap("asyncKeys", values);
+        map.loadAllAsync(true, 4).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertThat(map.size()).isEqualTo(256);
+        assertThat(map.readAllMap()).containsEntry(256, 256);
+    }
+
+    @Test
+    public void testLoadAllPropagatesIteratorFailure() {
+        RMap<Integer, Integer> map = getLoaderTestMap("failedIterator", Map.of(1, 10));
+        Set<Integer> keys = new HashSet<Integer>() {
+            @Override
+            public Iterator<Integer> iterator() {
+                throw new IllegalStateException("unavailable");
+            }
+        };
+        ExecutionException failure = Assertions.assertThrows(ExecutionException.class, () ->
+                map.loadAllAsync(keys, true, 2).toCompletableFuture().get(5, TimeUnit.SECONDS));
+        assertThat(failure.getCause()).isInstanceOf(IllegalStateException.class).hasMessage("unavailable");
     }
 
     @Test

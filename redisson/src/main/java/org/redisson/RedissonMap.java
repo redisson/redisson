@@ -51,7 +51,6 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -1264,52 +1263,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         }
         checkParallelism(parallelism);
 
-        if (options.getLoaderAsync() != null) {
-            return loadAllAsync(options.getLoaderAsync().loadAllKeys(), replaceExistingValues, parallelism);
-        }
-
-        return loadAllAsync(() -> options.getLoader().loadAllKeys().iterator(), replaceExistingValues, parallelism);
-    }
-
-    RFuture<Void> loadAllAsync(AsyncIterator<K> iterator, boolean replaceExistingValues, int parallelism) {
-        CompletionStage<List<K>> f = loadAllAsync(iterator, new ArrayList<>(), new AtomicInteger(parallelism));
-        CompletionStage<Void> ff = f.thenCompose(elements -> {
-            List<CompletableFuture<V>> futures = new ArrayList<>(elements.size());
-            for (K k : elements) {
-                CompletableFuture<V> vFuture = loadValue(k, replaceExistingValues);
-                futures.add(vFuture);
-            }
-
-            CompletableFuture<Void> finalFuture = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
-
-            if (elements.size() < parallelism) {
-                return finalFuture;
-            }
-
-            return finalFuture
-                        .thenCompose(v -> loadAllAsync(iterator, replaceExistingValues, parallelism));
-        });
-        return new CompletableFutureWrapper<>(ff);
-    }
-
-    CompletionStage<List<K>> loadAllAsync(AsyncIterator<K> iterator, List<K> elements, AtomicInteger workers) {
-        return iterator.hasNext()
-                .thenCompose(v -> {
-                    int s = workers.decrementAndGet();
-                    if (v) {
-                        return iterator.next().thenCompose(k -> {
-                            if (k != null) {
-                                elements.add(k);
-                            }
-                            if (s > 0) {
-                                return loadAllAsync(iterator, elements, workers);
-                            }
-                            return CompletableFuture.completedFuture(elements);
-                        });
-                    }
-                    return CompletableFuture.completedFuture(elements);
-                });
-
+        return new LoadAll(replaceExistingValues, parallelism).start();
     }
 
     private static void checkParallelism(int parallelism) {
@@ -1318,28 +1272,98 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         }
     }
 
-    private RFuture<Void> loadAllAsync(Supplier<Iterator<? extends K>> supplier, boolean replaceExistingValues, int parallelism) {
-        CompletionStage<Void> result = CompletableFuture.completedFuture(null)
-                .thenComposeAsync(v -> loadBatch(supplier.get(), replaceExistingValues, parallelism),
-                        getServiceManager().getExecutor());
-        return new CompletableFutureWrapper<>(result);
-    }
+    private final class LoadAll {
 
-    private CompletionStage<Void> loadBatch(Iterator<? extends K> iterator, boolean replaceExistingValues, int parallelism) {
-        // Bound outstanding loads, not just the threads submitting them.
-        List<CompletableFuture<V>> loads = new ArrayList<>();
-        while (loads.size() < parallelism && iterator.hasNext()) {
-            K key = iterator.next();
+        private final boolean replace;
+        private final int parallelism;
+        private final ExecutorService executor;
+        private final CompletableFuture<Void> result = new CompletableFuture<>();
+        private Iterator<? extends K> keys;
+        private AsyncIterator<K> asyncKeys;
+        private int active;
+        private boolean reading;
+        private boolean exhausted;
+
+        LoadAll(boolean replace, int parallelism) {
+            this.replace = replace;
+            this.parallelism = parallelism;
+            // A synchronous loadAll caller may itself occupy the last shared executor thread.
+            executor = Executors.newFixedThreadPool(parallelism);
+        }
+
+        RFuture<Void> start() {
+            if (options.getLoaderAsync() != null) {
+                return start(() -> asyncKeys = options.getLoaderAsync().loadAllKeys());
+            }
+            return start(() -> keys = options.getLoader().loadAllKeys().iterator());
+        }
+
+        RFuture<Void> start(Set<? extends K> selected) {
+            return start(() -> keys = selected.iterator());
+        }
+
+        private RFuture<Void> start(Runnable init) {
+            result.whenComplete((r, e) -> executor.shutdown());
+            CompletableFuture.runAsync(init, executor).thenRun(this::requestKey).exceptionally(this::fail);
+            return new CompletableFutureWrapper<>(result);
+        }
+
+        private Void fail(Throwable e) {
+            result.completeExceptionally(e);
+            return null;
+        }
+
+        // Only one iterator operation may be in flight. Completed loads immediately free a slot.
+        private synchronized void requestKey() {
+            if (result.isDone() || reading || active == parallelism) {
+                return;
+            }
+            if (exhausted) {
+                if (active == 0) {
+                    result.complete(null);
+                }
+                return;
+            }
+
+            reading = true;
+            CompletableFuture.runAsync(() -> {
+                if (keys != null) {
+                    boolean more = keys.hasNext();
+                    accept(more, more ? keys.next() : null);
+                } else {
+                    asyncKeys.hasNext().thenCompose(more -> {
+                        if (!more) {
+                            accept(false, null);
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        return asyncKeys.next().thenAccept(key -> accept(true, key));
+                    }).exceptionally(this::fail);
+                }
+            }, executor).exceptionally(this::fail);
+        }
+
+        private synchronized void accept(boolean more, K key) {
+            reading = false;
+            exhausted = !more;
+            if (result.isDone()) {
+                return;
+            }
             if (key != null) {
-                loads.add(loadValue(key, replaceExistingValues));
+                active++;
+                long owner = getServiceManager().generateValue();
+                loadValue(getLock(key), key, replace, owner, executor).whenComplete(this::loaded);
+            }
+            requestKey();
+        }
+
+        private synchronized void loaded(V value, Throwable e) {
+            active--;
+            if (e != null) {
+                fail(e);
+            } else {
+                requestKey();
             }
         }
-        CompletableFuture<Void> batch = CompletableFuture.allOf(loads.toArray(new CompletableFuture[0]));
-        if (loads.size() < parallelism) {
-            return batch;
-        }
-        return batch.thenComposeAsync(v -> loadBatch(iterator, replaceExistingValues, parallelism),
-                getServiceManager().getExecutor());
     }
 
     protected CompletionStage<Map<K, V>> loadAllMapAsync(Spliterator<K> spliterator, boolean replaceExistingValues, int parallelism, long threadId) {
@@ -1386,7 +1410,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
     @Override
     public RFuture<Void> loadAllAsync(Set<? extends K> keys, boolean replaceExistingValues, int parallelism) {
         checkParallelism(parallelism);
-        return loadAllAsync(keys::iterator, replaceExistingValues, parallelism);
+        return new LoadAll(replaceExistingValues, parallelism).start(keys);
     }
 
     @Override
@@ -1785,13 +1809,13 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         if (threadId == Long.MIN_VALUE) {
             lock = ServiceManager.DUMMY_LOCK;
         }
-        return loadValue(lock, key, replaceValue, threadId);
+        return loadValue(lock, key, replaceValue, threadId, getServiceManager().getExecutor());
     }
 
-    private CompletableFuture<V> loadValue(RLock lock, K key, boolean replaceValue, long threadId) {
+    private CompletableFuture<V> loadValue(RLock lock, K key, boolean replaceValue, long threadId, Executor executor) {
         return lock.lockAsync(threadId).thenCompose(res -> {
             if (replaceValue) {
-                return loadValue(key, lock, threadId);
+                return loadValue(key, lock, threadId, executor);
             }
             
             return getOperationAsync(key).thenCompose(r -> {
@@ -1799,7 +1823,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
                     return lock.unlockAsync(threadId).thenApply(v -> r);
                 }
                 
-                return loadValue(key, lock, threadId);
+                return loadValue(key, lock, threadId, executor);
             });
         }).whenComplete((r, e) -> {
             if (e != null) {
@@ -1808,10 +1832,10 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         }).toCompletableFuture();
     }
     
-    private CompletableFuture<V> loadValue(K key, RLock lock, long threadId) {
+    private CompletableFuture<V> loadValue(K key, RLock lock, long threadId, Executor executor) {
         if (options.getLoader() != null) {
             return CompletableFuture
-                    .supplyAsync(() -> options.getLoader().load(key), getServiceManager().getExecutor())
+                    .supplyAsync(() -> options.getLoader().load(key), executor)
                     .thenCompose(value -> {
                         if (value != null) {
                             return putOperationAsync(key, value)
