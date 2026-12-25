@@ -15,7 +15,15 @@
  */
 package org.redisson.reactive;
 
+import org.reactivestreams.Publisher;
+import org.redisson.RedissonMap;
 import org.redisson.api.RMap;
+import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
 
 /**
  *
@@ -26,8 +34,27 @@ import org.redisson.api.RMap;
  */
 public class RedissonMapCacheReactive<K, V> extends RedissonMapReactive<K, V> {
 
+    private final RedissonMap<K, V> cache;
+    private final ConcurrentMap<K, Mono<V>> loads = new ConcurrentHashMap<>();
+
     public RedissonMapCacheReactive(RMap<K, V> map, CommandReactiveExecutor commandExecutor) {
         super(map, commandExecutor);
+        this.cache = (RedissonMap<K, V>) map;
+    }
+
+    public Mono<V> computeIfAbsentReactive(K key, Function<? super K, ? extends Publisher<? extends V>> mappingFunction) {
+        return Mono.fromCompletionStage(() -> cache.getAsync(key))
+                .switchIfEmpty(Mono.deferContextual(ctx ->
+                        loads.computeIfAbsent(key, k -> load(k, mappingFunction, ctx))));
+    }
+
+    private Mono<V> load(K key, Function<? super K, ? extends Publisher<? extends V>> mappingFunction,
+                         ContextView context) {
+        // Subscriptions on the same thread must not reenter each other's lock.
+        return Mono.fromCompletionStage(() -> cache.computeIfAbsentAsync(key, cache.getServiceManager().generateValue(),
+                        k -> Mono.<V>from(mappingFunction.apply(k)).contextWrite(context).toFuture()))
+                .doOnTerminate(() -> loads.remove(key))
+                .cache();
     }
 
 }

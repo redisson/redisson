@@ -15,6 +15,7 @@
  */
 package org.redisson.api;
 
+import org.reactivestreams.Publisher;
 import org.redisson.api.map.MapLoader;
 import org.redisson.api.map.MapWriter;
 import org.redisson.api.map.event.MapEntryListener;
@@ -142,6 +143,21 @@ public interface RMapCacheReactive<K, V> extends RMapReactive<K, V>, RDestroyabl
      * @return current associated value
      */
     Mono<V> computeIfAbsent(K key, Duration ttl, Function<? super K, ? extends V> mappingFunction);
+
+    /**
+     * Returns the cached value or loads it from the first item emitted by the publisher.
+     * Each subscription checks the cache before joining a load. Concurrent misses for
+     * equal keys on this map instance share one load, using the Reactor context of
+     * the subscriber that starts it.
+     * The key remains locked until the loader completes, even if a subscriber cancels.
+     * Use a timeout for publishers that may never complete. Empty results and
+     * errors are not stored. If another writer inserts a value first, that value wins.
+     *
+     * @param key map key
+     * @param mappingFunction asynchronous loader, invoked only on a cache miss
+     * @return the cached or computed value, or an empty result if the loader is empty
+     */
+    Mono<V> computeIfAbsentReactive(K key, Function<? super K, ? extends Publisher<? extends V>> mappingFunction);
 
     /**
      * Computes a new mapping for the specified key and its current mapped value.
