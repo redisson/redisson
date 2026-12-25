@@ -178,6 +178,12 @@ Default value: 16
 
 Threads are used to execute the listener's logic of the `RTopic` object, invocation handlers of the `RRemoteService`, the `RTopic` object and `RExecutorService` tasks.
 
+**timerDaemon**
+
+Default value: `false`
+
+Set to `true` to run the `redisson-timer` thread as a daemon so that this thread alone cannot keep the JVM running. This setting does not affect other Redisson threads. Call `shutdown()` when you are done with the client to release its resources.
+
 **protocol**
 
 Default value: RESP2
