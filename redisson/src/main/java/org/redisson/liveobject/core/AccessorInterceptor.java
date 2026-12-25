@@ -121,7 +121,7 @@ public class AccessorInterceptor {
             if (result instanceof RedissonReference) {
                 return commandExecutor.getObjectBuilder().fromReference((RedissonReference) result, RedissonObjectBuilder.ReferenceType.DEFAULT);
             }
-            if (isCollectionIndex && result instanceof Collection) {
+            if (isCollectionIndex && result instanceof RObject && result instanceof Collection) {
                 return wrapForIndexUpdates((Collection<?>) result, field, (RLiveObject) me);
             }
             return result;
@@ -153,9 +153,8 @@ public class AccessorInterceptor {
 
             if (!(arg instanceof RObject)
                     && (arg instanceof Collection || arg instanceof Map)
-                    && TransformationMode.ANNOTATION_BASED
-                    .equals(ClassUtils.getAnnotation(me.getClass().getSuperclass(),
-                            REntity.class).fieldTransformation())) {
+                    && (isCollectionIndex || TransformationMode.ANNOTATION_BASED
+                    .equals(ClassUtils.getAnnotation(entityClass, REntity.class).fieldTransformation()))) {
                 Object originalArg = arg;
                 RObject rObject = commandExecutor.getObjectBuilder().createObject(((RLiveObject) me).getLiveObjectId(), me.getClass().getSuperclass(), arg.getClass(), fieldName);
                 if (arg != null) {

@@ -541,7 +541,7 @@ Applied to a class. The behaviour of each type of RLO can be customised through 
 
 * `namingScheme` - You can specify a naming scheme which tells Redisson how to assign key names for each instance of this class. It is used to create a reference to an existing Redisson Live Object and materialising a new one in redis. It defaults to use Redisson provided `DefaultNamingScheme`.
 * `codec` - You can tell Redisson which `Codec` class you want to use for the RLO. Redisson will use an instance pool to locate the instance based on the class type. It defaults to `JsonJacksonCodec` provided by Redisson.
-* `fieldTransformation` - You can also specify a field transformation mode for the RLO. As mentioned before, in order to keep everything as close to standard Java as possible, Redisson will automatically transform fields with commonly-used Java util classes to Redisson compatible classes. This uses `ANNOTATION_BASED` as the default value. You can set it to `IMPLEMENTATION_BASED` which will skip the transformation.
+* `fieldTransformation` - The default `ANNOTATION_BASED` mode converts supported Java collections to Redisson objects. With `IMPLEMENTATION_BASED`, declare a concrete field such as `HashMap<String, Integer>` to store a plain value when the corresponding Redisson type cannot be assigned to it. Use a setter to save changes to this value. Interface fields such as `Map` and `List` retain their Redis-backed behavior on persist, merge and lazy initialization. Use these interfaces for linked Live Objects, indexed collections and cascading operations.
 
 **@RCache**  
 Applied to a class. Allows to store in local cache each instance of the defined class. Annotation settings:  

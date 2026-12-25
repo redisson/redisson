@@ -20,6 +20,7 @@ import org.redisson.api.*;
 import org.redisson.api.annotation.RCascade;
 import org.redisson.api.annotation.REntity;
 import org.redisson.api.annotation.REntity.TransformationMode;
+import org.redisson.api.annotation.RIndex;
 import org.redisson.api.annotation.RObjectField;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.protocol.ScoredEntry;
@@ -112,13 +113,22 @@ public class RedissonObjectBuilder {
     }
     
     public RObject createObjectIfNeeded(Object id, Class<?> clazz, Class<?> fieldType, String fieldName) {
-        // Only implicit conversions are disabled. Explicit Redisson fields still need a backing object.
-        if ((Map.class.isAssignableFrom(fieldType) || Collection.class.isAssignableFrom(fieldType))
-                && !RObject.class.isAssignableFrom(fieldType)
-                && ClassUtils.getAnnotation(clazz, REntity.class).fieldTransformation() == TransformationMode.IMPLEMENTATION_BASED
-                && ClassUtils.getAnnotation(clazz, fieldName, RCascade.class) == null
-                && ClassUtils.getAnnotation(clazz, fieldName, RObjectField.class) == null) {
-            return null;
+        Class<? extends RObject> mapped = getMappedClass(fieldType);
+        if (mapped != null && !RObject.class.isAssignableFrom(fieldType)
+                && ClassUtils.getAnnotation(clazz, REntity.class).fieldTransformation() == TransformationMode.IMPLEMENTATION_BASED) {
+            try {
+                // Use the declared type, not the runtime implementation passed to persist/merge.
+                // Map and List must keep their write-through behavior, even for HashMap and List.of inputs.
+                Field field = ClassUtils.getDeclaredField(clazz, fieldName);
+                if (!field.getType().isInterface() && !field.getType().isAssignableFrom(mapped)
+                        && !field.isAnnotationPresent(RIndex.class)
+                        && !field.isAnnotationPresent(RCascade.class)
+                        && !field.isAnnotationPresent(RObjectField.class)) {
+                    return null;
+                }
+            } catch (NoSuchFieldException e) {
+                throw new IllegalArgumentException(e);
+            }
         }
         return createObject(id, clazz, fieldType, fieldName);
     }
