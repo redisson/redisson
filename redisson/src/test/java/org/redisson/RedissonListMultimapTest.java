@@ -250,6 +250,21 @@ public class RedissonListMultimapTest extends RedisDockerTest {
     }
     
     @Test
+    public void testRemoveAllDuplicatesFromCollection() {
+        RListMultimap<String, String> map = redisson.getListMultimap("test1");
+        map.putAll("0", Arrays.asList("1", "1", "2", "2"));
+
+        assertThat(map.get("0").removeAll(Arrays.asList("1"))).isTrue();
+        assertThat(map.get("0")).containsExactly("2", "2");
+        assertThat(map.keySize()).isEqualTo(1);
+
+        assertThat(map.get("0").removeAll(Arrays.asList("2"))).isTrue();
+        assertThat(map.get("0")).isEmpty();
+        assertThat(map.keySize()).isZero();
+        assertThat(map.readAllKeySet()).isEmpty();
+    }
+
+    @Test
     public void testRemoveAll() {
         RListMultimap<String, String> map = redisson.getListMultimap("test1");
         map.put("0", "1");

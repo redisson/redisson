@@ -1151,6 +1151,21 @@ public class RedissonListTest extends RedisDockerTest {
     }
 
     @Test
+    public void testRemoveAllDuplicates() {
+        RList<Integer> list = redisson.getList("list");
+        list.addAll(Arrays.asList(1, 1, 2, 3, 3, 3));
+
+        assertThat(list.removeAll(Arrays.asList(1))).isTrue();
+        assertThat(list).containsExactly(2, 3, 3, 3);
+
+        assertThat(list.removeAll(Arrays.asList(3, 4))).isTrue();
+        assertThat(list).containsExactly(2);
+
+        assertThat(list.removeAll(Arrays.asList(1, 3))).isFalse();
+        assertThat(list).containsExactly(2);
+    }
+
+    @Test
     public void testRetainAll() {
         List<Integer> list = redisson.getList("list");
         list.add(1);
