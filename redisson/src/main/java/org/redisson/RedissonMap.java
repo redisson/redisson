@@ -1398,6 +1398,10 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         return mapWriterFuture(future, new MapWriterTask.Add(key, value));
     }
 
+    protected RFuture<V> putLoadedValueAsync(K key, V value) {
+        return putOperationAsync(key, value);
+    }
+
     protected RFuture<V> putOperationAsync(K key, V value) {
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_MAP_VALUE,
@@ -1804,10 +1808,6 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         }).toCompletableFuture();
     }
     
-    protected RFuture<V> putLoadedValueAsync(K key, V value) {
-        return putOperationAsync(key, value);
-    }
-
     private CompletableFuture<V> loadValue(K key, RLock lock, long threadId) {
         if (options.getLoader() != null) {
             return CompletableFuture
