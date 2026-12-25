@@ -1917,6 +1917,15 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
         private String value;
         private String code;
         private Object content;
+        private HashMap<String, Integer> counts;
+        private ArrayList<String> labels;
+        private RMap<String, Integer> sharedCounts;
+
+        @RObjectField(codec = JsonJacksonCodec.class)
+        private Map<String, Integer> encodedCounts;
+
+        @RCascade(RCascadeType.ALL)
+        private List<Order> orders;
 
         @RId(generator = UUIDGenerator.class)
         private Serializable id;
@@ -1926,6 +1935,34 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
         
         public TestClassNoTransformation(Serializable id) {
             this.id = id;
+        }
+
+        public ArrayList<String> getLabels() {
+            return labels;
+        }
+
+        public void setLabels(ArrayList<String> labels) {
+            this.labels = labels;
+        }
+
+        public HashMap<String, Integer> getCounts() {
+            return counts;
+        }
+
+        public void setCounts(HashMap<String, Integer> counts) {
+            this.counts = counts;
+        }
+
+        public RMap<String, Integer> getSharedCounts() {
+            return sharedCounts;
+        }
+
+        public Map<String, Integer> getEncodedCounts() {
+            return encodedCounts;
+        }
+
+        public List<Order> getOrders() {
+            return orders;
         }
 
         public Serializable getId() {
@@ -1978,6 +2015,151 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
             return hash;
         }
 
+    }
+
+    @REntity(fieldTransformation = REntity.TransformationMode.IMPLEMENTATION_BASED)
+    public static class CollectionEntity {
+        @RId
+        private String id;
+        private Map<String, Integer> counts;
+        private List<Order> orders;
+        private List<String> names;
+
+        @RIndex
+        private List<String> tags;
+
+        public String getId() {
+            return id;
+        }
+
+        public Map<String, Integer> getCounts() {
+            return counts;
+        }
+
+        public List<Order> getOrders() {
+            return orders;
+        }
+
+        public List<String> getNames() {
+            return names;
+        }
+
+        public List<String> getTags() {
+            return tags;
+        }
+
+        public void setTags(List<String> tags) {
+            this.tags = tags;
+        }
+    }
+
+    @Test
+    public void testImplementationBasedLiveReferences() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        Order first = service.persist(new Order());
+        Order second = service.persist(new Order());
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "links";
+        entity.orders = new ArrayList<>(List.of(first));
+        service.persist(entity);
+        CollectionEntity loaded = service.get(CollectionEntity.class, entity.id);
+        assertThat(loaded.getOrders().get(0)).isInstanceOf(RLiveObject.class);
+        assertThat(loaded.getOrders().get(0).getId()).isEqualTo(first.getId());
+
+        entity.orders = new ArrayList<>(List.of(second));
+        service.merge(entity);
+        assertThat(loaded.getOrders()).hasSize(1);
+        assertThat(loaded.getOrders().get(0).getId()).isEqualTo(second.getId());
+    }
+
+    @Test
+    public void testImplementationBasedCollectionIndex() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "indexed";
+        entity.tags = new ArrayList<>(List.of("old"));
+        CollectionEntity attached = service.persist(entity);
+        attached.getTags().add("new");
+        assertThat(service.get(CollectionEntity.class, entity.id).getTags()).containsExactly("old", "new");
+        assertThat(service.find(CollectionEntity.class, Conditions.eq("tags", "new"))).hasSize(1);
+        attached.setTags(new ArrayList<>(List.of("other")));
+        attached.getTags().add("updated");
+        assertThat(service.get(CollectionEntity.class, entity.id).getTags()).containsExactly("other", "updated");
+        assertThat(service.find(CollectionEntity.class, Conditions.eq("tags", "updated"))).hasSize(1);
+        assertThat(service.find(CollectionEntity.class, Conditions.eq("tags", "new"))).isEmpty();
+    }
+
+    @Test
+    public void testImplementationBasedWriteThrough() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "existing";
+        CollectionEntity attached = service.persist(entity);
+        assertThat(attached.getCounts()).isInstanceOf(RMap.class).isEmpty();
+        attached.getCounts().put("a", 1);
+        assertThat(service.get(CollectionEntity.class, entity.id).getCounts()).containsEntry("a", 1);
+        entity.counts = new HashMap<>(Map.of("b", 2));
+        service.merge(entity);
+        attached.getCounts().put("c", 3);
+        assertThat(service.get(CollectionEntity.class, entity.id).getCounts()).containsExactlyInAnyOrderEntriesOf(Map.of("b", 2, "c", 3));
+    }
+
+    @Test
+    public void testImplementationBasedImmutableLists() {
+        for (org.redisson.client.codec.Codec codec : List.of(JsonJacksonCodec.INSTANCE, org.redisson.codec.JsonJackson3Codec.INSTANCE)) {
+            RedissonClient client = Redisson.create(new org.redisson.config.Config(redisson.getConfig()).setCodec(codec));
+            try {
+                RLiveObjectService service = client.getLiveObjectService();
+                CollectionEntity entity = new CollectionEntity();
+                entity.id = codec.getClass().getSimpleName();
+                entity.names = List.of("a");
+                service.persist(entity);
+                assertThat(service.get(CollectionEntity.class, entity.id).getNames()).containsExactly("a");
+                entity.names = java.util.stream.Stream.of("b").toList();
+                service.merge(entity);
+                assertThat(service.get(CollectionEntity.class, entity.id).getNames()).containsExactly("b");
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void testNoTransformationOnAttach() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.attach(new TestClassNoTransformation("empty"));
+
+        assertThat(attached.getCounts()).isNull();
+        assertThat(service.get(TestClassNoTransformation.class, "empty")).isNull();
+    }
+
+    @Test
+    public void testNoTransformationPreservesExplicitRedissonFields() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.attach(new TestClassNoTransformation("explicit"));
+
+        assertThat(attached.getSharedCounts()).isNotNull();
+        assertThat(attached.getEncodedCounts()).isInstanceOf(RMap.class);
+        assertThat(attached.getOrders()).isInstanceOf(RList.class);
+    }
+
+    @Test
+    public void testNoTransformationOnPersistAndMerge() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation entity = new TestClassNoTransformation("counts");
+        entity.setCounts(new HashMap<>());
+        entity.getCounts().put("first", 1);
+        service.persist(entity);
+
+        TestClassNoTransformation loaded = service.get(TestClassNoTransformation.class, "counts");
+        assertThat(loaded.getCounts()).isInstanceOf(HashMap.class).isEqualTo(entity.getCounts());
+
+        entity.getCounts().put("second", 2);
+        entity.setLabels(new ArrayList<>(Arrays.asList("a", "b")));
+        service.merge(entity);
+        loaded = service.get(TestClassNoTransformation.class, "counts");
+        assertThat(loaded.getCounts()).isInstanceOf(HashMap.class).isEqualTo(entity.getCounts());
+        assertThat(loaded.getLabels()).isInstanceOf(ArrayList.class).isEqualTo(entity.getLabels());
     }
 
     @Test
