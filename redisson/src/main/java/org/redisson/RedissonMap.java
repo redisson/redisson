@@ -1328,8 +1328,11 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
             reading = true;
             CompletableFuture.runAsync(() -> {
                 if (keys != null) {
-                    boolean more = keys.hasNext();
-                    accept(more, more ? keys.next() : null);
+                    if (keys.hasNext()) {
+                        accept(true, keys.next());
+                    } else {
+                        accept(false, null);
+                    }
                 } else {
                     asyncKeys.hasNext().thenCompose(more -> {
                         if (!more) {

@@ -58,7 +58,10 @@ public class RedissonMapTest extends BaseMapTest {
                 if (key == 3) {
                     third.countDown();
                 }
-                return key == 1 ? slow : CompletableFuture.completedFuture(key);
+                if (key == 1) {
+                    return slow;
+                }
+                return CompletableFuture.completedFuture(key);
             }
 
             @Override
@@ -68,8 +71,12 @@ public class RedissonMapTest extends BaseMapTest {
         };
         RMap<Integer, Integer> map = redisson.getMap(org.redisson.api.options.MapOptions
                 .<Integer, Integer>name("refill" + explicitKeys).loaderAsync(loader));
-        CompletableFuture<Void> result = (explicitKeys ? map.loadAllAsync(values.keySet(), true, 2)
-                : map.loadAllAsync(true, 2)).toCompletableFuture();
+        CompletableFuture<Void> result;
+        if (explicitKeys) {
+            result = map.loadAllAsync(values.keySet(), true, 2).toCompletableFuture();
+        } else {
+            result = map.loadAllAsync(true, 2).toCompletableFuture();
+        }
         try {
             assertThat(third.await(3, TimeUnit.SECONDS)).isTrue();
             assertThat(result).isNotDone();
