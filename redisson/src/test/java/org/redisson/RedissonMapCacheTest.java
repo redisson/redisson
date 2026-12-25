@@ -34,7 +34,7 @@ public class RedissonMapCacheTest extends BaseMapTest {
 
     public static class SimpleEntryCreatedListener implements EntryCreatedListener {
 
-        private Map<Object, Object> map = new HashMap<>();
+        private final Map<Object, Object> map = new ConcurrentHashMap<>();
 
         @Override
         public void onCreated(EntryEvent event) {
@@ -289,6 +289,65 @@ public class RedissonMapCacheTest extends BaseMapTest {
     protected <K, V> RMap<K, V> getLoaderAsyncTestMap(String name, Map<K, V> map) {
         MapCacheOptions<K, V> options = MapCacheOptions.<K, V>defaults().loaderAsync(createMapLoaderAsync(map));
         return redisson.getMapCache("test", options);
+    }
+
+    @Test
+    public void testExplicitWritesClearOnlyLoaderTimeToLive() {
+        Map<String, String> source = new HashMap<>();
+        for (String key : Arrays.asList("fast", "put", "bulk", "replace", "fastReplace", "cas", "exists", "fastExists")) {
+            source.put(key, "loaded");
+        }
+        RMapCache<String, String> map = redisson.getMapCache("test", MapCacheOptions.<String, String>defaults()
+                .loader(createMapLoader(source))
+                .loaderTimeToLive(Duration.ofMinutes(1)));
+        map.loadAll(source.keySet(), true, 2);
+        RMapCache<String, String> writer = redisson.getMapCache("test");
+        assertThat(writer.replace("cas", "wrong", "new")).isFalse();
+        assertThat(writer.fastPutIfAbsent("cas", "new")).isFalse();
+        assertThat(writer.remainTimeToLive("cas")).isPositive();
+
+        writer.fastPut("fast", "new");
+        writer.put("put", "new");
+        writer.putAll(Collections.singletonMap("bulk", "new"));
+        writer.replace("replace", "new");
+        writer.fastReplace("fastReplace", "new");
+        writer.replace("cas", "loaded", "new");
+        writer.putIfExists("exists", "new");
+        writer.fastPutIfExists("fastExists", "new");
+        for (String key : source.keySet()) {
+            assertThat(writer.get(key)).isEqualTo("new");
+            assertThat(writer.remainTimeToLive(key)).as(key).isEqualTo(-1);
+        }
+    }
+
+    @Test
+    public void testLoaderTimeToLiveIncrementAndExpiry() {
+        RMapCache<String, Integer> map = redisson.getMapCache("numbers", StringCodec.INSTANCE,
+                MapCacheOptions.<String, Integer>defaults()
+                        .loader(createMapLoader(Map.of("count", 1, "other", 2)))
+                        .loaderTimeToLive(Duration.ofSeconds(1)));
+        map.loadAll(true, 2);
+        assertThat(map.addAndGet("count", 1)).isEqualTo(2);
+        assertThat(map.remainTimeToLive("count")).isEqualTo(-1);
+        // A read through the loader would immediately reload the expired control entry.
+        RMapCache<String, String> reader = redisson.getMapCache("numbers", StringCodec.INSTANCE);
+        await().atMost(Duration.ofSeconds(5)).until(() -> reader.get("other") == null);
+        assertThat(reader.get("count")).isEqualTo("2");
+    }
+
+    @Test
+    public void testLoaderTimeToLivePreservesExplicitExpiration() {
+        RMapCache<String, String> map = redisson.getMapCache("test", MapCacheOptions.<String, String>defaults()
+                .loader(createMapLoader(Collections.singletonMap("key", "loaded")))
+                .loaderTimeToLive(Duration.ofMinutes(1)));
+        assertThat(map.get("key")).isEqualTo("loaded");
+        map.put("key", "manual", 3, TimeUnit.MINUTES);
+        map.fastPut("key", "updated");
+        assertThat(map.remainTimeToLive("key")).isGreaterThan(60000);
+        map.loadAll(Collections.singleton("key"), true, 1);
+        map.expireEntry("key", Duration.ofMinutes(3), Duration.ZERO);
+        map.replace("key", "another");
+        assertThat(map.remainTimeToLive("key")).isGreaterThan(60000);
     }
 
     @Test
@@ -1173,7 +1232,8 @@ public class RedissonMapCacheTest extends BaseMapTest {
         Assertions.assertEquals("44", val1.getValue());
         SimpleValue val2 = map.get(new SimpleKey("55"));
         Assertions.assertEquals("66", val2.getValue());
-        Assertions.assertEquals(entries, listener.getCreatedEntries());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                Assertions.assertEquals(entries, listener.getCreatedEntries()));
 
         map.destroy();
     }

@@ -900,13 +900,19 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
         return get(putAsync(key, value, ttl, unit));
     }
 
+    private static String clearLoaderTtl(String value) {
+        // struct.unpack returns the first byte after the encoded value as its third result.
+        return "if pos and pos == #" + value + " and string.sub(" + value + ", pos) == 'L' then "
+                + "redis.call('zrem', KEYS[2], ARGV[2]); end; ";
+    }
+
     @Override
     protected RFuture<V> putLoadedValueAsync(K key, V value) {
         long ttl = ((MapCacheOptions<K, V>) options).getLoaderTimeToLiveInMillis();
         if (ttl == 0) {
             return super.putLoadedValueAsync(key, value);
         }
-        return putOperationAsync(key, value, System.currentTimeMillis() + ttl, 0, 0, ttl);
+        return putOperationAsync(key, value, System.currentTimeMillis() + ttl, 0, 0, true);
     }
 
     @Override
@@ -1012,9 +1018,9 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "local maxSize = tonumber(redis.call('hget', KEYS[7], 'max-size'));"
                         + "local lastAccessTimeSetName = KEYS[5]; "
                         + "local currentTime = tonumber(ARGV[1]); "
-                        + "local t, val;"
+                        + "local t, val, pos;"
                         + "if value ~= false then "
-                            + "t, val = struct.unpack('dLc0', value); "
+                            + "t, val, pos = struct.unpack('dLc0', value); "
                             + "local expireDate = 92233720368547758; "
                             + "local expireDateScore = redis.call('zscore', KEYS[2], ARGV[2]); "
                             + "if expireDateScore ~= false then "
@@ -1040,6 +1046,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                             + "end; "
                         + "end; "
 
+                        + clearLoaderTtl("value")
                         + "local newValue = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
                         + "redis.call('hset', KEYS[1], ARGV[2], newValue); "
                         + "redis.call('del', KEYS[8] .. ARGV[2]); "
@@ -1246,8 +1253,9 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "local expireDate = 92233720368547758; "
                         + "local t = 0; "
                         + "local val = 0; "
+                        + "local pos; "
                         + "if value ~= false then "
-                            + "t, val = struct.unpack('dLc0', value); "
+                            + "t, val, pos = struct.unpack('dLc0', value); "
                             + "local expireDateScore = redis.call('zscore', KEYS[2], ARGV[2]); "
                             + "if expireDateScore ~= false then "
                                 + "expireDate = tonumber(expireDateScore) "
@@ -1284,6 +1292,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                 + "redis.call(ARGV[4], KEYS[4], msg); "
                             + "end;"
                         + "end; "
+                        + clearLoaderTtl("value")
                         + "local newValuePack = struct.pack('dLc0', t, string.len(newValue), newValue); "
                         + "redis.call('hset', KEYS[1], ARGV[2], newValuePack); "
 
@@ -1926,6 +1935,13 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
 
     protected RFuture<V> putOperationAsync(K key, V value, long ttlTimeout, long maxIdleTimeout,
             long maxIdleDelta, long ttlTimeoutDelta) {
+        return putOperationAsync(key, value, ttlTimeout, maxIdleTimeout, maxIdleDelta, false);
+    }
+
+    // A one-byte trailer after the length-prefixed value marks a loader TTL. Existing
+    // readers ignore it. An explicit expiry repacks the value without the trailer.
+    private RFuture<V> putOperationAsync(K key, V value, long ttlTimeout, long maxIdleTimeout,
+            long maxIdleDelta, boolean loaded) {
         String name = getRawName(key);
         RFuture<V> future = commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_MAP_VALUE,
                 "local insertable = false; "
@@ -2000,6 +2016,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "end; "
 
                         + "local value = struct.pack('dLc0', ARGV[4], string.len(ARGV[6]), ARGV[6]); "
+                        + (loaded ? "value = value .. 'L'; " : "")
                         + "redis.call('hset', KEYS[1], ARGV[5], value); "
 
                         + "if insertable == true then "
@@ -2537,7 +2554,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "if v == false then "
                                 + "insertable = true; "
                         + "else "
-                            + "local t, val = struct.unpack('dLc0', v); "
+                            + "local t, val, pos = struct.unpack('dLc0', v); "
                             + "local expireDate = 92233720368547758; "
                             + "local expireDateScore = redis.call('zscore', KEYS[2], ARGV[2]); "
                             + "if expireDateScore ~= false then "
@@ -2549,6 +2566,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                     + "expireDate = math.min(expireDate, tonumber(expireIdle)) "
                                 + "end; "
                             + "end; "
+                            + clearLoaderTtl("v")
                             + "if expireDate <= tonumber(ARGV[1]) then "
                                 + "redis.call('zrem', KEYS[2], ARGV[2]); "
                                 + "redis.call('zrem', KEYS[3], ARGV[2]); "
@@ -2625,11 +2643,12 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "local hasListeners = redis.call('hget', KEYS[7], 'has-listeners'); "
                         + "local currentTime = tonumber(ARGV[1]); "
                         + "if value ~= false then "
+                            + "local t, oldval, pos = struct.unpack('dLc0', value); "
                             + "local val = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
+                            + clearLoaderTtl("value")
                             + "redis.call('hset', KEYS[1], ARGV[2], val); "
 
                             + "if hasListeners ~= false then "
-                                + "local t, oldval = struct.unpack('dLc0', value); "
                                 + "local msg = struct.pack('Lc0Lc0Lc0', string.len(ARGV[2]), ARGV[2], string.len(ARGV[3]), ARGV[3], string.len(oldval), oldval); "
                                 + "redis.call(ARGV[4], KEYS[4], msg); "
                             + "end; " +
@@ -2933,7 +2952,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
             "    expireDate = tonumber(expireDateScore) " +
             "end; " +
             "" +
-            "local t, val = struct.unpack('dLc0', v); " +
+            "local t, val, pos = struct.unpack('dLc0', v); " +
             "if t ~= 0 then " +
             "    local expireIdle = redis.call('zscore', KEYS[3], ARGV[2]); " +
             "    if tonumber(expireIdle) > tonumber(ARGV[1]) then " +
@@ -2950,6 +2969,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                     "redis.call(ARGV[5], KEYS[4], msg); " +
                 "end; " +
 
+            clearLoaderTtl("v") +
             "    local value = struct.pack('dLc0', t, string.len(ARGV[4]), ARGV[4]); " +
             "    redis.call('hset', KEYS[1], ARGV[2], value); " +
             "    return 1; " +
@@ -2967,7 +2987,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "if value == false then " +
                 "    return 0; " +
                 "end; " +
-                "local t, val = struct.unpack('dLc0', value); " +
+                "local t, val, pos = struct.unpack('dLc0', value); " +
                 "local expireDate = 92233720368547758; " +
                 "local expireDateScore = redis.call('zscore', KEYS[2], ARGV[2]); " +
                 "if expireDateScore ~= false then " +
@@ -2985,6 +3005,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "if expireDate <= tonumber(ARGV[1]) then " +
                 "    return 0; " +
                 "end; " +
+                clearLoaderTtl("value") +
                 "local value = struct.pack('dLc0', t, string.len(ARGV[3]), ARGV[3]); " +
                 "redis.call('hset', KEYS[1], ARGV[2], value); " +
 
@@ -3006,7 +3027,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "if value == false then " +
                 "    return nil; " +
                 "end; " +
-                "local t, val = struct.unpack('dLc0', value); " +
+                "local t, val, pos = struct.unpack('dLc0', value); " +
                 "local expireDate = 92233720368547758; " +
                 "local expireDateScore = redis.call('zscore', KEYS[2], ARGV[2]); " +
                 "if expireDateScore ~= false then " +
@@ -3026,6 +3047,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "end; " +
 
                 "local hasListeners = redis.call('hget', KEYS[5], 'has-listeners'); " +
+                clearLoaderTtl("value") +
                 "local value = struct.pack('dLc0', t, string.len(ARGV[3]), ARGV[3]); " +
                 "redis.call('hset', KEYS[1], ARGV[2], value); " +
                 "if hasListeners ~= false then " +
@@ -3054,9 +3076,10 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                       + "local key = ARGV[i-1];" +
 
                         "local v = redis.call('hget', KEYS[1], key);" +
-                        "local exists = false;" +
+                        "local exists = false; local loaded = false;" +
                         "if v ~= false then" +
-                        "    local t, val = struct.unpack('dLc0', v);" +
+                        "    local t, val, pos = struct.unpack('dLc0', v);" +
+                        "    loaded = pos == #v and string.sub(v, pos) == 'L';" +
                         "    local expireDate = 92233720368547758;" +
                         "    local expireDateScore = redis.call('zscore', KEYS[2], key);" +
                         "    if expireDateScore ~= false then" +
@@ -3073,7 +3096,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "    end;" +
                         "end;" +
                         "" +
-                        "if exists == false then" +
+                        "if exists == false or loaded then" +
                         "    redis.call('zrem', KEYS[2], key);" +
                         "    redis.call('zrem', KEYS[3], key);" +
                         "end;" +
