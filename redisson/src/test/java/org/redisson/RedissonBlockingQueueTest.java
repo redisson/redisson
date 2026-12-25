@@ -717,36 +717,36 @@ public class RedissonBlockingQueueTest extends RedissonQueueTest {
         appender.start();
         logger.addAppender(appender);
         try {
-        RBlockingQueue<Integer> q = getQueue("test-cancellation");
-        Set<Integer> values = Collections.synchronizedSet(new HashSet<>());
-        AtomicBoolean first = new AtomicBoolean(true);
-        int listenerId = q.subscribeOnElements(v -> {
-            if (first.compareAndSet(true, false)) {
-                // The consumer stage completes exceptionally with a
-                // CancellationException while the listener stays registered:
-                // polling must continue instead of stopping silently.
-                return CompletableFuture.failedFuture(new CancellationException());
-            }
-            values.add(v);
-            return CompletableFuture.completedFuture(null);
-        });
+            RBlockingQueue<Integer> q = getQueue("test-cancellation");
+            Set<Integer> values = Collections.synchronizedSet(new HashSet<>());
+            AtomicBoolean first = new AtomicBoolean(true);
+            int listenerId = q.subscribeOnElements(v -> {
+                if (first.compareAndSet(true, false)) {
+                    // The consumer stage completes exceptionally with a
+                    // CancellationException while the listener stays registered:
+                    // polling must continue instead of stopping silently.
+                    return CompletableFuture.failedFuture(new CancellationException());
+                }
+                values.add(v);
+                return CompletableFuture.completedFuture(null);
+            });
 
-        q.add(1);
-        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !first.get());
+            q.add(1);
+            Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> !first.get());
 
-        q.add(2);
-        q.add(3);
+            q.add(2);
+            q.add(3);
 
-        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> {
-            return values.contains(2) && values.contains(3);
-        });
+            Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> {
+                return values.contains(2) && values.contains(3);
+            });
 
-        // A CancellationException from the consumer itself is a real failure
-        // and must be logged at ERROR, unlike a cancelled poll.
-        assertThat(appender.list)
-                .anyMatch(event -> event.getLevel() == Level.ERROR);
+            // A CancellationException from the consumer itself is a real failure
+            // and must be logged at ERROR, unlike a cancelled poll.
+            assertThat(appender.list)
+                    .anyMatch(event -> event.getLevel() == Level.ERROR);
 
-        q.unsubscribe(listenerId);
+            q.unsubscribe(listenerId);
         } finally {
             logger.detachAppender(appender);
         }
