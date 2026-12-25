@@ -215,6 +215,24 @@ public interface RMapReactive<K, V> extends RExpirableReactive {
     Mono<Boolean> fastPut(K key, V value);
 
     /**
+     * Replaces previous value with a new <code>value</code> mapped by specified <code>key</code>.
+     * <p>
+     * Works faster than <code>{@link #replace(Object, Object)}</code> but not returning
+     * the previous value.
+     * <p>
+     * Returns <code>true</code> if key exists and value was updated or
+     * <code>false</code> if key doesn't exists and value wasn't updated.
+     * <p>
+     * If {@link MapWriter} is defined then new map entry is stored in write-through mode.
+     *
+     * @param key - map key
+     * @param value - map value
+     * @return <code>true</code> if key exists and value was updated.
+     *         <code>false</code> if key doesn't exists and value wasn't updated.
+     */
+    Mono<Boolean> fastReplace(K key, V value);
+
+    /**
      * Stores the specified <code>value</code> mapped by specified <code>key</code>
      * only if there is no value with specified<code>key</code> stored before.
      * <p>

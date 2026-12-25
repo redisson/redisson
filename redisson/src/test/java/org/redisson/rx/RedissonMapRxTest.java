@@ -477,6 +477,18 @@ public class RedissonMapRxTest extends BaseRxTest {
     }
 
     @Test
+    public void testFastReplace() throws Exception {
+        RMapRx<Integer, Integer> map = redisson.getMap("simple");
+        sync(map.put(1, 2));
+
+        Assertions.assertTrue(sync(map.fastReplace(1, 3)));
+        Assertions.assertFalse(sync(map.fastReplace(2, 0)));
+
+        Assertions.assertEquals(1, sync(map.size()).intValue());
+        Assertions.assertEquals(3, sync(map.get(1)).intValue());
+    }
+
+    @Test
     public void testFastRemoveEmpty() throws Exception {
         RMapRx<Integer, Integer> map = redisson.getMap("simple");
         sync(map.put(1, 3));
