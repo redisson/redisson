@@ -53,7 +53,7 @@ jobs:
       uses: actions/setup-java@v5
       with:
         java-version: 27
-        distribution: temurin
+        distribution: oracle-openjdk
         cache: maven
         
     - name: Set up Maven ${{ env.MAVEN_VERSION }}
