@@ -51,6 +51,7 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     private static final RedisCommand<Set<Object>> ALL_VALUES = new RedisCommand<Set<Object>>("EVAL", new MapValueDecoder(new ObjectSetReplayDecoder<Object>()));
     private static final RedisCommand<Set<Entry<Object, Object>>> ALL_ENTRIES = new RedisCommand<>("EVAL", new ObjectMapEntryReplayDecoder());
     private static final RedisCommand<Map<Object, Object>> ALL_MAP = new RedisCommand<Map<Object, Object>>("EVAL", new ObjectMapReplayDecoder());
+    private static final byte[] NO_EXCLUDED_ID = new byte[16];
     
     private long cacheUpdateLogTime = TimeUnit.MINUTES.toMillis(10);
     private byte[] instanceId;
@@ -91,8 +92,9 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
                 CacheKey cacheKey = localCacheView.toCacheKey(keyBuf);
                 Object key = codec.getMapKeyDecoder().decode(keyBuf, null);
                 Object value = codec.getMapValueDecoder().decode(valueBuf, null);
-                cachePut(cacheKey, key, value);
-                return new CacheValue(key, value);
+                CacheValue update = new CacheValue(key, value, true);
+                cachePut(cacheKey, update);
+                return update;
             }
 
         };
@@ -131,18 +133,24 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     }
 
     private CacheValue cachePut(CacheKey cacheKey, Object key, Object value) {
+        return cachePut(cacheKey, new CacheValue(key, value));
+    }
+
+    private CacheValue cachePut(CacheKey cacheKey, CacheValue newValue) {
         if (listener.isDisabled(cacheKey)) {
             return null;
         }
 
-        CacheValue newValue = new CacheValue(key, value);
+        Object key = newValue.getKey();
         CacheValue oldValue = cache.put(cacheKey, newValue);
         Object oldV = null;
         if (oldValue != null) {
             oldV = oldValue.getValue();
         }
         listener.notifyInvalidate(new CacheValue(key, oldV));
-        listener.notifyUpdate(newValue);
+        if (!newValue.isFromUpdate()) {
+            listener.notifyUpdate(newValue);
+        }
         localCacheView.putCacheKey(key, cacheKey);
         return oldValue;
     }
@@ -813,11 +821,22 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     protected RFuture<V> addAndGetOperationAsync(K key, Number value) {
         ByteBuf keyState = encodeMapKey(key);
         CacheKey cacheKey = localCacheView.toCacheKey(keyState);
-        // Encode the update header here. Lua appends the key and the exact value stored by
-        // HINCRBYFLOAT, each prefixed with a big-endian length as in LocalCachedMessageCodec.
-        boolean update = syncStrategy == SyncStrategy.UPDATE;
-        ByteBuf msg = update ? encode(new LocalCachedMapUpdate(instanceId, Collections.emptyList()))
-                             : encode(new LocalCachedMapInvalidate(instanceId, cacheKey.getKeyHash()));
+        boolean orderedUpdate = syncStrategy == SyncStrategy.UPDATE
+                && storeMode == LocalCachedMapOptions.StoreMode.LOCALCACHE_REDIS;
+        ByteBuf msg;
+        int update = 0;
+        if (syncStrategy == SyncStrategy.UPDATE) {
+            update = 1;
+            byte[] id = instanceId;
+            if (orderedUpdate) {
+                // Include the writer in the ordered stream of increments.
+                id = NO_EXCLUDED_ID;
+            }
+            // Lua appends the length-prefixed key and the exact HINCRBYFLOAT result.
+            msg = encode(new LocalCachedMapUpdate(id, Collections.emptyList()));
+        } else {
+            msg = encode(new LocalCachedMapInvalidate(instanceId, cacheKey.getKeyHash()));
+        }
         byte[] entryId = generateLogEntryId(cacheKey.getKeyHash());
 
         RFuture<V> future = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, new RedisCommand<Object>("EVAL", new NumberConvertor(value.getClass())),
@@ -835,12 +854,21 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
               + "return result; ",
               Arrays.asList(getRawName(), listener.getInvalidationTopicName(), listener.getUpdatesLogName()),
               keyState, new BigDecimal(value.toString()).toPlainString(), invalidateEntryOnChange, msg,
-              System.currentTimeMillis(), entryId, publishCommand, update ? 1 : 0);
+              System.currentTimeMillis(), entryId, publishCommand, update);
 
         CompletionStage<V> f = future.thenApply(res -> {
-            if (res != null) {
-                CacheKey cKey = localCacheView.toCacheKey(key);
-                cachePut(cKey, key, res);
+            if (res == null) {
+                return null;
+            }
+            if (orderedUpdate) {
+                // A reply can arrive before our publication or after a newer update.
+                // Allow an immediate read through Redis but never install a late reply.
+                CacheValue current = cache.get(cacheKey);
+                if (current != null && !Objects.equals(current.getValue(), res)) {
+                    listener.invalidate(cacheKey, current);
+                }
+            } else {
+                cachePut(cacheKey, key, res);
             }
             return res;
         });
