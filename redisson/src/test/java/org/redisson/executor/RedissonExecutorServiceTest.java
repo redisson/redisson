@@ -69,6 +69,34 @@ public class RedissonExecutorServiceTest extends RedisDockerTest {
     }
 
     @Test
+    public void testConcurrentSubmitWithSameId() throws Exception {
+        RExecutorService e = redisson.getExecutorService("test");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 20; i++) {
+                String id = "duplicate-id-" + i;
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                Callable<Boolean> submit = () -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    try {
+                        e.submit(id, new DelayedTask(1000, "duplicate-id-counter"));
+                        return true;
+                    } catch (IllegalArgumentException ex) {
+                        return false;
+                    }
+                };
+                Future<Boolean> first = pool.submit(submit);
+                Future<Boolean> second = pool.submit(submit);
+                int accepted = (first.get(30, TimeUnit.SECONDS) ? 1 : 0)
+                        + (second.get(30, TimeUnit.SECONDS) ? 1 : 0);
+                assertThat(accepted).isEqualTo(1);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     public void testTaskCount() throws InterruptedException {
         RExecutorService e = redisson.getExecutorService("test");
         assertThat(e.getTaskCount()).isEqualTo(0);
