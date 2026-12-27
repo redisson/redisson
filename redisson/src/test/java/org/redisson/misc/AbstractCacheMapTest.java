@@ -41,6 +41,39 @@ public class AbstractCacheMapTest {
                 Arguments.of("LRUCacheMap", (CacheFactory) LRUCacheMap::new));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void putIfAbsentReplacesExpiredEntry(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 100, 0);
+        AtomicInteger removals = new AtomicInteger();
+        map.removalListener(v -> removals.incrementAndGet());
+        map.put(1, 10);
+        Thread.sleep(200);
+
+        assertThat(map.putIfAbsent(1, 20)).isNull();
+        assertThat(map.putIfAbsent(1, 30)).isEqualTo(20);
+        assertThat(map.get(1)).isEqualTo(20);
+        assertThat(removals).hasValue(1);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void computeIfAbsentDoesNotReviveIdleEntries(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 0, 100);
+        AtomicInteger removals = new AtomicInteger();
+        map.removalListener(v -> removals.incrementAndGet());
+        map.put(1, 10);
+        map.put(2, 10);
+        Thread.sleep(200);
+
+        assertThat(map.computeIfAbsent(1, k -> 20)).isEqualTo(20);
+        assertThat(map.computeIfAbsent(1, k -> 30)).isEqualTo(20);
+        assertThat(map.get(1)).isEqualTo(20);
+        assertThat(map.computeIfAbsent(2, k -> null)).isNull();
+        assertThat(map).hasSize(1);
+        assertThat(removals).hasValue(2);
+    }
+
     // ------------------------------------------------------------------
     // Defect 1: computeIfPresent drops a mapping without onValueRemove
     // ------------------------------------------------------------------
