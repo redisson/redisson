@@ -552,6 +552,40 @@ public class RedissonListTest extends RedisDockerTest {
     }
 
     @Test
+    public void testListIteratorSetAfterPrevious() {
+        RList<Integer> list = redisson.getList("list");
+        list.addAll(Arrays.asList(1, 2, 3));
+        ListIterator<Integer> iterator = list.listIterator(2);
+
+        assertThat(iterator.hasNext()).isTrue();
+        assertThat(iterator.previous()).isEqualTo(2);
+        iterator.set(4);
+        assertThat(list.readAll()).containsExactly(1, 4, 3);
+        assertThat(iterator.nextIndex()).isEqualTo(1);
+        assertThat(iterator.next()).isEqualTo(4);
+    }
+
+    @Test
+    public void testListIteratorRemoveAfterPrevious() {
+        RList<Integer> list = redisson.getList("list");
+        list.addAll(Arrays.asList(1, 2, 3));
+        ListIterator<Integer> iterator = list.listIterator(2);
+
+        assertThat(iterator.previous()).isEqualTo(2);
+        assertThat(iterator.hasNext()).isTrue();
+        iterator.remove();
+        assertThat(list.readAll()).containsExactly(1, 3);
+        assertThat(iterator.nextIndex()).isEqualTo(1);
+        Assertions.assertThrows(IllegalStateException.class, iterator::remove);
+
+        assertThat(iterator.previous()).isEqualTo(1);
+        iterator.remove();
+        assertThat(list.readAll()).containsExactly(3);
+        assertThat(iterator.nextIndex()).isZero();
+        assertThat(iterator.next()).isEqualTo(3);
+    }
+
+    @Test
     public void testListIteratorPreviousList() {
         List<Integer> list = new LinkedList<Integer>();
         list.add(1);
@@ -821,6 +855,50 @@ public class RedissonListTest extends RedisDockerTest {
 
         List<Integer> subList2 = list.subList(0, 2);
         assertThat(subList2).containsExactly(4, 5);
+    }
+
+    @Test
+    public void testSubListIteratorRemoveFirst() {
+        RList<Integer> list = redisson.getList("list");
+        list.addAll(Arrays.asList(1, 2, 3, 4));
+        RList<Integer> subList = list.subList(1, 3);
+        ListIterator<Integer> iterator = subList.listIterator();
+        assertThat(iterator.next()).isEqualTo(2);
+        iterator.remove();
+
+        assertThat(list.readAll()).containsExactly(1, 3, 4);
+        assertThat(iterator.nextIndex()).isZero();
+        assertThat(iterator.next()).isEqualTo(3);
+        assertThat(iterator.hasNext()).isFalse();
+    }
+
+    @Test
+    public void testSubListIteratorAfterPrevious() {
+        RList<Integer> list = redisson.getList("list");
+        list.addAll(Arrays.asList(1, 2, 3, 4, 5));
+        RList<Integer> subList = list.subList(1, 4);
+        ListIterator<Integer> iterator = subList.listIterator(2);
+        assertThat(iterator.previous()).isEqualTo(3);
+        iterator.set(6);
+        assertThat(list.readAll()).containsExactly(1, 2, 6, 4, 5);
+        iterator.remove();
+        assertThat(list.readAll()).containsExactly(1, 2, 4, 5);
+        assertThat(iterator.nextIndex()).isEqualTo(1);
+        assertThat(iterator.previous()).isEqualTo(2);
+        assertThat(iterator.hasPrevious()).isFalse();
+    }
+
+    @Test
+    public void testSubListIteratorAtEnd() {
+        RList<Integer> list = redisson.getList("list");
+        list.addAll(Arrays.asList(1, 2, 3, 4));
+        RList<Integer> subList = list.subList(1, 3);
+        ListIterator<Integer> iterator = subList.listIterator(subList.size());
+        assertThat(iterator.hasNext()).isFalse();
+        iterator.add(5);
+        assertThat(iterator.previous()).isEqualTo(5);
+        assertThat(subList.readAll()).containsExactly(2, 3, 5);
+        assertThat(list.readAll()).containsExactly(1, 2, 3, 5, 4);
     }
 
     @Test

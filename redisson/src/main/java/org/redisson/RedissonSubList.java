@@ -24,6 +24,7 @@ import org.redisson.client.protocol.RedisStrictCommand;
 import org.redisson.client.protocol.convertor.Convertor;
 import org.redisson.client.protocol.convertor.IntegerReplayConvertor;
 import org.redisson.command.CommandAsyncExecutor;
+import org.redisson.iterator.RedissonListIterator;
 import org.redisson.misc.CompletableFutureWrapper;
 
 import java.util.*;
@@ -320,7 +321,8 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
     }
 
     private V removeInner(int index) {
-        if (index == 0) {
+        int parentIndex = fromIndex + index;
+        if (parentIndex == 0) {
             RFuture<V> f = commandExecutor.writeAsync(getRawName(), codec, LPOP, getRawName());
             return get(f);
         }
@@ -335,7 +337,7 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
                           + "end "
                       + "end;" +
                         "return v",
-                Collections.<Object>singletonList(getRawName()), fromIndex + index);
+                Collections.<Object>singletonList(getRawName()), parentIndex);
         return get(f);
     }
 
@@ -376,107 +378,40 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
 
     @Override
     public ListIterator<V> listIterator() {
-        return listIterator(fromIndex);
+        return listIterator(0);
     }
 
     @Override
-    public ListIterator<V> listIterator(final int fromIndex) {
-        if (!isEmptyRange() || fromIndex != this.fromIndex) {
-            checkIndex(fromIndex);
+    public ListIterator<V> listIterator(int startIndex) {
+        if (startIndex < 0 || startIndex > toIndex.get() - fromIndex) {
+            throw new IndexOutOfBoundsException("index: " + startIndex);
         }
-        return new ListIterator<V>() {
 
-            private V prevCurrentValue;
-            private V nextCurrentValue;
-            private V currentValueHasRead;
-            private int currentIndex = fromIndex - 1;
-            private boolean hasBeenModified = true;
-
+        return new RedissonListIterator<V>(startIndex) {
             @Override
-            public boolean hasNext() {
-                if (currentIndex == toIndex.get()-1) {
-                    return false;
+            public V getValue(int index) {
+                if (index >= toIndex.get() - fromIndex) {
+                    return null;
                 }
-                V val = RedissonSubList.this.getValue(currentIndex+1);
-                if (val != null) {
-                    nextCurrentValue = val;
-                }
-                return val != null;
+                return RedissonSubList.this.getValue(fromIndex + index);
             }
 
             @Override
-            public V next() {
-                if (nextCurrentValue == null && !hasNext()) {
-                    throw new NoSuchElementException("No such element at index " + currentIndex);
-                }
-                currentIndex++;
-                currentValueHasRead = nextCurrentValue;
-                nextCurrentValue = null;
-                hasBeenModified = false;
-                return currentValueHasRead;
-            }
-
-            @Override
-            public void remove() {
-                if (currentValueHasRead == null) {
-                    throw new IllegalStateException("Neither next nor previous have been called");
-                }
-                if (hasBeenModified) {
-                    throw new IllegalStateException("Element been already deleted");
-                }
-                RedissonSubList.this.removeInner(currentIndex - fromIndex);
+            public V remove(int index) {
+                V value = removeInner(index);
                 toIndex.decrementAndGet();
-                hasBeenModified = true;
-                currentValueHasRead = null;
+                return value;
             }
 
             @Override
-            public boolean hasPrevious() {
-                if (currentIndex <= fromIndex - 1) {
-                    return false;
-                }
-                V val = RedissonSubList.this.getValue(currentIndex);
-                if (val != null) {
-                    prevCurrentValue = val;
-                }
-                return val != null;
+            public void fastSet(int index, V value) {
+                RedissonSubList.this.fastSet(fromIndex + index, value);
             }
 
             @Override
-            public V previous() {
-                if (prevCurrentValue == null && !hasPrevious()) {
-                    throw new NoSuchElementException("No such element at index " + currentIndex);
-                }
-                currentIndex--;
-                hasBeenModified = false;
-                currentValueHasRead = prevCurrentValue;
-                prevCurrentValue = null;
-                return currentValueHasRead;
-            }
-
-            @Override
-            public int nextIndex() {
-                return currentIndex + 1;
-            }
-
-            @Override
-            public int previousIndex() {
-                return currentIndex;
-            }
-
-            @Override
-            public void set(V e) {
-                if (hasBeenModified) {
-                    throw new IllegalStateException();
-                }
-                RedissonSubList.this.set(currentIndex, e);
-            }
-
-            @Override
-            public void add(V e) {
-                RedissonSubList.this.add(currentIndex+1, e);
-                currentIndex++;
-                hasBeenModified = true;
+            public void add(int index, V value) {
+                get(RedissonSubList.super.addAllAsync(fromIndex + index, Collections.singleton(value)));
+                toIndex.incrementAndGet();
             }
         };
     }
