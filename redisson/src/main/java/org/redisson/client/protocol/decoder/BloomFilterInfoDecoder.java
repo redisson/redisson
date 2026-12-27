@@ -16,6 +16,7 @@
 package org.redisson.client.protocol.decoder;
 
 import java.util.List;
+import java.util.Locale;
 import org.redisson.api.bloomfilter.BloomFilterInfo;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.LongCodec;
@@ -47,15 +48,15 @@ public class BloomFilterInfoDecoder implements MultiDecoder<BloomFilterInfo> {
             String key = (String) parts.get(i);
             Long value = (Long) parts.get(i + 1);
 
-            if (key.toLowerCase().contains("capacity")){
+            if (key.toLowerCase(Locale.ENGLISH).contains("capacity")){
                 capacity = value;
-            } else if (key.toLowerCase().contains("size")){
+            } else if (key.toLowerCase(Locale.ENGLISH).contains("size")){
                 size = value;
-            } else if (key.toLowerCase().contains("number of filters")){
+            } else if (key.toLowerCase(Locale.ENGLISH).contains("number of filters")){
                 subFilterCount = value;
-            } else if (key.toLowerCase().contains("number of items inserted")){
+            } else if (key.toLowerCase(Locale.ENGLISH).contains("number of items inserted")){
                 itemCount = value;
-            } else if (key.toLowerCase().contains("expansion rate")){
+            } else if (key.toLowerCase(Locale.ENGLISH).contains("expansion rate")){
                 expansionRate = value;
             }
         }
