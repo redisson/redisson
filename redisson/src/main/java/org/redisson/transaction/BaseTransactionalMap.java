@@ -395,7 +395,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                         deleted = false;
                     }
                 }
-                return true;
+                return res != null;
             });
         });
     }
@@ -761,8 +761,8 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
         return executeLocked(key, () -> {
             HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
-            operations.add(new MapReplaceOperation(map, key, value, transactionId, threadId));
             if (entry != null) {
+                operations.add(new MapReplaceOperation(map, key, value, transactionId, threadId));
                 if (entry == MapEntry.NULL) {
                     return CompletableFuture.completedFuture(null);
                 }
@@ -777,6 +777,31 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                     state.put(keyHash, new MapEntry(key, value));
                 }
                 return res;
+            });
+        });
+    }
+
+    protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
+        long threadId = Thread.currentThread().getId();
+        return executeLocked(key, () -> {
+            HashValue keyHash = toKeyHash(key);
+            MapEntry entry = state.get(keyHash);
+            if (entry != null) {
+                operations.add(new MapFastReplaceOperation(map, key, value, transactionId, threadId));
+                if (entry == MapEntry.NULL) {
+                    return CompletableFuture.completedFuture(false);
+                }
+
+                state.put(keyHash, new MapEntry(key, value));
+                return CompletableFuture.completedFuture(true);
+            }
+
+            return map.getAsync(key).thenApply(res -> {
+                operations.add(new MapFastReplaceOperation(map, key, value, transactionId, threadId));
+                if (res != null) {
+                    state.put(keyHash, new MapEntry(key, value));
+                }
+                return res != null;
             });
         });
     }

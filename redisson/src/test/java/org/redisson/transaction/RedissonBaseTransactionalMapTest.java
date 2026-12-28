@@ -169,6 +169,44 @@ public abstract class RedissonBaseTransactionalMapTest extends RedisDockerTest {
         
         assertThat(m.get("3")).isEqualTo("30");
     }
+
+    @Test
+    public void testFastReplace() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+        m.put("3", "4");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.fastReplace("3", "10")).isTrue();
+        assertThat(map.fastReplace("5", "0")).isFalse();
+        assertThat(map.get("3")).isEqualTo("10");
+
+        // Changes must stay local to the transaction until commit.
+        assertThat(m.get("3")).isEqualTo("4");
+        assertThat(m.size()).isEqualTo(2);
+
+        transaction.rollback();
+
+        assertThat(m.get("3")).isEqualTo("4");
+        assertThat(m.get("5")).isNull();
+        assertThat(m.size()).isEqualTo(2);
+
+        RTransaction transaction2 = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map2 = getTransactionalMap(transaction2);
+        assertThat(map2.fastReplace("3", "20")).isTrue();
+        assertThat(map2.fastReplace("3", "30")).isTrue();
+        assertThat(map2.fastReplace("5", "0")).isFalse();
+
+        assertThat(m.get("3")).isEqualTo("4");
+        assertThat(m.size()).isEqualTo(2);
+
+        transaction2.commit();
+
+        assertThat(m.get("3")).isEqualTo("30");
+        assertThat(m.get("5")).isNull();
+        assertThat(m.size()).isEqualTo(2);
+    }
     
     @Test
     public void testPutIfAbsent() {
