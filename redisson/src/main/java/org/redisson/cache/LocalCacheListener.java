@@ -39,6 +39,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 
@@ -101,7 +102,19 @@ public abstract class LocalCacheListener {
     }
 
     public void invalidate(CacheKey key, CacheValue current) {
-        if (cache.remove(key, current)) {
+        if (cache.get(key) != current) {
+            return;
+        }
+        // CacheValue.equals compares only the payload. A same-value put is a new write.
+        AtomicBoolean removed = new AtomicBoolean();
+        cache.computeIfPresent(key, (k, value) -> {
+            if (value != current) {
+                return value;
+            }
+            removed.set(true);
+            return null;
+        });
+        if (removed.get()) {
             if (options.isUseObjectAsCacheKey()) {
                 cacheKeyMap.remove(current.getKey(), key);
             }
@@ -338,8 +351,10 @@ public abstract class LocalCacheListener {
                             invalidateEarlierUpdate(new CacheKey(Hash.hash128toArray(keyBuf)));
                             continue;
                         }
-                        CacheValue value = updateCache(keyBuf, valueBuf);
-                        notifyUpdate(value);
+                        CacheValue value = updateCache(keyBuf, valueBuf, updateMsg.getExcludedId());
+                        if (value != null) {
+                            notifyUpdate(value);
+                        }
                     } catch (IOException e) {
                         log.error("Can't decode map entry", e);
                     } finally {
@@ -355,7 +370,7 @@ public abstract class LocalCacheListener {
         }
     }
 
-    final void onSubscribe() {
+    protected void onSubscribe() {
         if (options.getReconnectionStrategy() == ReconnectionStrategy.CLEAR) {
             cache.clear();
             if (options.isUseObjectAsCacheKey()) {
@@ -425,6 +440,10 @@ public abstract class LocalCacheListener {
 
     public String getInvalidationTopicName() {
         return RedissonObject.suffixName(name, TOPIC_SUFFIX);
+    }
+
+    protected CacheValue updateCache(ByteBuf keyBuf, ByteBuf valueBuf, byte[] id) throws IOException {
+        return updateCache(keyBuf, valueBuf);
     }
 
     protected abstract CacheValue updateCache(ByteBuf keyBuf, ByteBuf valueBuf) throws IOException;
