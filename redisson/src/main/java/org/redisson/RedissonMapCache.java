@@ -65,6 +65,19 @@ import java.util.function.Function;
  */
 public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCache<K, V> {
 
+    // struct.unpack returns the first byte after the length-prefixed value as its third result.
+    private static final String IS_LOADER_VALUE =
+            "local function isLoaderValue(value, pos) " +
+            "    return pos and pos == #value and string.sub(value, pos) == 'L'; " +
+            "end; ";
+
+    private static final String CLEAR_LOADER_TTL = IS_LOADER_VALUE +
+            "local function clearLoaderTtl(value, pos) " +
+            "    if isLoaderValue(value, pos) then " +
+            "        redis.call('zrem', KEYS[2], ARGV[2]); " +
+            "    end; " +
+            "end; ";
+
     private final EvictionScheduler evictionScheduler;
     protected String publishCommand;
     private String timeoutSetName;
@@ -900,19 +913,13 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
         return get(putAsync(key, value, ttl, unit));
     }
 
-    private static String clearLoaderTtl(String value) {
-        // struct.unpack returns the first byte after the encoded value as its third result.
-        return "if pos and pos == #" + value + " and string.sub(" + value + ", pos) == 'L' then "
-                + "redis.call('zrem', KEYS[2], ARGV[2]); end; ";
-    }
-
     @Override
     protected RFuture<V> putLoadedValueAsync(K key, V value) {
         long ttl = ((MapCacheOptions<K, V>) options).getLoaderTimeToLiveInMillis();
         if (ttl == 0) {
             return super.putLoadedValueAsync(key, value);
         }
-        return putOperationAsync(key, value, System.currentTimeMillis() + ttl, 0, 0, true);
+        return putOperationAsync(key, value, System.currentTimeMillis() + ttl, 0, 0, "L");
     }
 
     @Override
@@ -1011,6 +1018,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
         String name = getRawName(key);
         String leaseName = getLeaseName(name);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_MAP_VALUE,
+                    CLEAR_LOADER_TTL +
                     "local value = redis.call('hget', KEYS[1], ARGV[2]); "
                         + "if value == false then "
                             + "return nil;"
@@ -1046,7 +1054,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                             + "end; "
                         + "end; "
 
-                        + clearLoaderTtl("value")
+                        + "clearLoaderTtl(value, pos); "
                         + "local newValue = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
                         + "redis.call('hset', KEYS[1], ARGV[2], newValue); "
                         + "redis.call('del', KEYS[8] .. ARGV[2]); "
@@ -1249,6 +1257,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, StringCodec.INSTANCE,
                 new RedisCommand<Object>("EVAL", new NumberConvertor(value.getClass())),
+                CLEAR_LOADER_TTL +
                 "local value = redis.call('hget', KEYS[1], ARGV[2]); "
                         + "local expireDate = 92233720368547758; "
                         + "local t = 0; "
@@ -1292,7 +1301,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                 + "redis.call(ARGV[4], KEYS[4], msg); "
                             + "end;"
                         + "end; "
-                        + clearLoaderTtl("value")
+                        + "clearLoaderTtl(value, pos); "
                         + "local newValuePack = struct.pack('dLc0', t, string.len(newValue), newValue); "
                         + "redis.call('hset', KEYS[1], ARGV[2], newValuePack); "
 
@@ -1935,17 +1944,13 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
 
     protected RFuture<V> putOperationAsync(K key, V value, long ttlTimeout, long maxIdleTimeout,
             long maxIdleDelta, long ttlTimeoutDelta) {
-        return putOperationAsync(key, value, ttlTimeout, maxIdleTimeout, maxIdleDelta, false);
+        return putOperationAsync(key, value, ttlTimeout, maxIdleTimeout, maxIdleDelta, "");
     }
 
     // A one-byte trailer after the length-prefixed value marks a loader TTL. Existing
     // readers ignore it. An explicit expiry repacks the value without the trailer.
     private RFuture<V> putOperationAsync(K key, V value, long ttlTimeout, long maxIdleTimeout,
-            long maxIdleDelta, boolean loaded) {
-        String marker = "";
-        if (loaded) {
-            marker = "value = value .. 'L'; ";
-        }
+            long maxIdleDelta, String marker) {
         String name = getRawName(key);
         RFuture<V> future = commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_MAP_VALUE,
                 "local insertable = false; "
@@ -2019,8 +2024,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
 
                         "end; "
 
-                        + "local value = struct.pack('dLc0', ARGV[4], string.len(ARGV[6]), ARGV[6]); "
-                        + marker
+                        + "local value = struct.pack('dLc0c0', ARGV[4], string.len(ARGV[6]), ARGV[6], ARGV[8]); "
                         + "redis.call('hset', KEYS[1], ARGV[5], value); "
 
                         + "if insertable == true then "
@@ -2040,7 +2044,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "return val",
                 Arrays.asList(name, getTimeoutSetName(name), getIdleSetName(name), getCreatedChannelName(name),
                         getUpdatedChannelName(name), getLastAccessTimeSetName(name), getRemovedChannelName(name), getOptionsName(name)),
-                System.currentTimeMillis(), ttlTimeout, maxIdleTimeout, maxIdleDelta, encodeMapKey(key), encodeMapValue(value), publishCommand);
+                System.currentTimeMillis(), ttlTimeout, maxIdleTimeout, maxIdleDelta, encodeMapKey(key), encodeMapValue(value), publishCommand, marker);
         return future;
     }
 
@@ -2553,6 +2557,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     protected RFuture<Boolean> fastPutOperationAsync(K key, V value) {
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_BOOLEAN,
+                CLEAR_LOADER_TTL +
                 "local insertable = false; "
                         + "local v = redis.call('hget', KEYS[1], ARGV[2]); "
                         + "if v == false then "
@@ -2570,7 +2575,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                     + "expireDate = math.min(expireDate, tonumber(expireIdle)) "
                                 + "end; "
                             + "end; "
-                            + clearLoaderTtl("v")
+                            + "clearLoaderTtl(v, pos); "
                             + "if expireDate <= tonumber(ARGV[1]) then "
                                 + "redis.call('zrem', KEYS[2], ARGV[2]); "
                                 + "redis.call('zrem', KEYS[3], ARGV[2]); "
@@ -2641,6 +2646,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     protected RFuture<Boolean> fastPutIfExistsOperationAsync(K key, V value) {
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_BOOLEAN,
+                CLEAR_LOADER_TTL +
                 "local value = redis.call('hget', KEYS[1], ARGV[2]); "
                         + "local lastAccessTimeSetName = KEYS[5]; "
                         + "local maxSize = tonumber(redis.call('hget', KEYS[7], 'max-size')); "
@@ -2649,7 +2655,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "if value ~= false then "
                             + "local t, oldval, pos = struct.unpack('dLc0', value); "
                             + "local val = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
-                            + clearLoaderTtl("value")
+                            + "clearLoaderTtl(value, pos); "
                             + "redis.call('hset', KEYS[1], ARGV[2], val); "
 
                             + "if hasListeners ~= false then "
@@ -2946,6 +2952,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     protected RFuture<Boolean> replaceOperationAsync(K key, V oldValue, V newValue) {
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_BOOLEAN,
+            CLEAR_LOADER_TTL +
             "local v = redis.call('hget', KEYS[1], ARGV[2]); " +
             "if v == false then " +
             "    return 0; " +
@@ -2973,7 +2980,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                     "redis.call(ARGV[5], KEYS[4], msg); " +
                 "end; " +
 
-            clearLoaderTtl("v") +
+            "    clearLoaderTtl(v, pos); " +
             "    local value = struct.pack('dLc0', t, string.len(ARGV[4]), ARGV[4]); " +
             "    redis.call('hset', KEYS[1], ARGV[2], value); " +
             "    return 1; " +
@@ -2987,6 +2994,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_BOOLEAN,
+                CLEAR_LOADER_TTL +
                 "local value = redis.call('hget', KEYS[1], ARGV[2]); " +
                 "if value == false then " +
                 "    return 0; " +
@@ -3009,7 +3017,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "if expireDate <= tonumber(ARGV[1]) then " +
                 "    return 0; " +
                 "end; " +
-                clearLoaderTtl("value") +
+                "clearLoaderTtl(value, pos); " +
                 "local value = struct.pack('dLc0', t, string.len(ARGV[3]), ARGV[3]); " +
                 "redis.call('hset', KEYS[1], ARGV[2], value); " +
 
@@ -3027,6 +3035,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
     protected RFuture<V> replaceOperationAsync(K key, V value) {
         String name = getRawName(key);
         return commandExecutor.evalWriteAsync(name, codec, RedisCommands.EVAL_MAP_VALUE,
+                CLEAR_LOADER_TTL +
                 "local value = redis.call('hget', KEYS[1], ARGV[2]); " +
                 "if value == false then " +
                 "    return nil; " +
@@ -3051,7 +3060,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "end; " +
 
                 "local hasListeners = redis.call('hget', KEYS[5], 'has-listeners'); " +
-                clearLoaderTtl("value") +
+                "clearLoaderTtl(value, pos); " +
                 "local value = struct.pack('dLc0', t, string.len(ARGV[3]), ARGV[3]); " +
                 "redis.call('hset', KEYS[1], ARGV[2], value); " +
                 "if hasListeners ~= false then " +
@@ -3071,6 +3080,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
         encodeMapKeys(params, map);
 
         return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_VOID,
+                  IS_LOADER_VALUE +
                   "local currentTime = tonumber(table.remove(ARGV, 1)); " + // index is the first parameter
                         "local publishCommand = table.remove(ARGV, 1); " + // index is the first parameter
                   "local maxSize = tonumber(redis.call('hget', KEYS[8], 'max-size'));" +
@@ -3083,7 +3093,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         "local exists = false; local loaded = false;" +
                         "if v ~= false then" +
                         "    local t, val, pos = struct.unpack('dLc0', v);" +
-                        "    loaded = pos == #v and string.sub(v, pos) == 'L';" +
+                        "    loaded = isLoaderValue(v, pos);" +
                         "    local expireDate = 92233720368547758;" +
                         "    local expireDateScore = redis.call('zscore', KEYS[2], key);" +
                         "    if expireDateScore ~= false then" +

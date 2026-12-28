@@ -321,12 +321,31 @@ public class RedissonMapCacheTest extends BaseMapTest {
     }
 
     @Test
+    public void testLoaderTimeToLiveDistinguishesMarkerFromPayload() {
+        RMapCache<String, String> map = redisson.getMapCache("markers", StringCodec.INSTANCE,
+                MapCacheOptions.<String, String>defaults()
+                        .loader(createMapLoader(Map.of("loaded", "valueL")))
+                        .loaderTimeToLive(Duration.ofMinutes(1)));
+        assertThat(map.get("loaded")).isEqualTo("valueL");
+        assertThat(map.remainTimeToLive("loaded")).isPositive();
+        map.put("manual", "valueL", 3, TimeUnit.MINUTES);
+        map.putAll(Map.of("loaded", "updated", "manual", "updated"));
+
+        assertThat(map.remainTimeToLive("loaded")).isEqualTo(-1);
+        assertThat(map.remainTimeToLive("manual")).isGreaterThan(60000);
+        map.put("manual", "L", 3, TimeUnit.MINUTES);
+        assertThat(map.replace("manual", "L", "new")).isTrue();
+        assertThat(map.remainTimeToLive("manual")).isGreaterThan(60000);
+    }
+
+    @Test
     public void testLoaderTimeToLiveIncrementAndExpiry() {
         RMapCache<String, Integer> map = redisson.getMapCache("numbers", StringCodec.INSTANCE,
                 MapCacheOptions.<String, Integer>defaults()
                         .loader(createMapLoader(Map.of("count", 1, "other", 2)))
                         .loaderTimeToLive(Duration.ofSeconds(1)));
         map.loadAll(true, 2);
+        assertThat(map.addAndGet("missing", 1)).isEqualTo(1);
         assertThat(map.addAndGet("count", 1)).isEqualTo(2);
         assertThat(map.remainTimeToLive("count")).isEqualTo(-1);
         // A read through the loader would immediately reload the expired control entry.
