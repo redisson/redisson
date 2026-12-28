@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
@@ -36,6 +37,7 @@ import java.util.function.Function;
  */
 public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
 
+    private final AtomicInteger trimRequests = new AtomicInteger();
     final int size;
     final ConcurrentMap<K, CachedValue<K, V>> map = new ConcurrentHashMap<>();
     private final long timeToLiveInMillis;
@@ -261,11 +263,15 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
             return;
         }
 
+        trimToSize(size - 1);
+    }
+
+    private void trimToSize(int limit) {
         int sizeBefore;
         do {
             sizeBefore = map.size();
             onMapFull();
-        } while (map.size() < sizeBefore && map.size() >= size);
+        } while (map.size() < sizeBefore && map.size() > limit);
     }
 
     protected boolean isFull(K key) {
@@ -566,21 +572,61 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
 
     @Override
     public V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
-        makeRoom(key);
-
+        boolean full = isFull(key) && !removeExpiredEntries() && size > 0;
+        AtomicBoolean pending = full ? new AtomicBoolean() : null;
         CachedValue<K, V> v = map.computeIfAbsent(key, k -> {
             V value = mappingFunction.apply(k);
             if (value == null) {
                 return null;
             }
-            CachedValue<K, V> entry = create(key, value, timeToLiveInMillis, maxIdleInMillis);
-            onValueCreate(entry);
+            CachedValue<K, V> entry = create(k, value, timeToLiveInMillis, maxIdleInMillis);
+            if (full) {
+                pending.set(true);
+            } else {
+                onValueCreate(entry);
+            }
             return entry;
         });
-        if (v != null) {
-            return v.getValue();
+        if (v == null) {
+            return null;
         }
-        return null;
+        if (full && pending.get()) {
+            // Evict outside the mapping callback, before the new entry becomes an LFU candidate.
+            try {
+                trimAfterLoad();
+            } finally {
+                map.computeIfPresent(key, (k, current) -> {
+                    if (current == v) {
+                        onValueCreate(current);
+                    }
+                    return current;
+                });
+            }
+        }
+        // Concurrent loads may have completed before their eviction entries were registered.
+        if (size > 0 && map.size() > size) {
+            trimAfterLoad();
+        }
+        return v.getValue();
+    }
+
+    private void trimAfterLoad() {
+        // Only one loader should evict for a given excess. Recheck requests made during eviction.
+        if (trimRequests.getAndIncrement() != 0) {
+            return;
+        }
+        int requests = 1;
+        do {
+            try {
+                if (map.size() > size) {
+                    trimToSize(size);
+                }
+            } catch (RuntimeException | Error e) {
+                trimRequests.set(0);
+                throw e;
+            }
+            requests = trimRequests.addAndGet(-requests);
+        } while (requests != 0);
     }
 
     @Override
