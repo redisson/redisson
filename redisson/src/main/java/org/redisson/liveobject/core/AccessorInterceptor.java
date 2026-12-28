@@ -23,7 +23,6 @@ import org.redisson.RedissonScoredSortedSet;
 import org.redisson.RedissonSetMultimap;
 import org.redisson.api.*;
 import org.redisson.api.annotation.REntity;
-import org.redisson.api.annotation.REntity.TransformationMode;
 import org.redisson.api.annotation.RIndex;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.protocol.RedisCommands;
@@ -151,13 +150,9 @@ public class AccessorInterceptor {
                 return me;
             }
 
-            if (!(arg instanceof RObject)
-                    && (arg instanceof Collection || arg instanceof Map)
-                    && (isCollectionIndex || TransformationMode.ANNOTATION_BASED
-                    .equals(ClassUtils.getAnnotation(entityClass, REntity.class).fieldTransformation()))) {
-                Object originalArg = arg;
-                RObject rObject = commandExecutor.getObjectBuilder().createObject(((RLiveObject) me).getLiveObjectId(), me.getClass().getSuperclass(), arg.getClass(), fieldName);
-                if (arg != null) {
+            if (!(arg instanceof RObject) && (arg instanceof Collection || arg instanceof Map)) {
+                RObject rObject = commandExecutor.getObjectBuilder().createObjectIfNeeded(id, entityClass, arg.getClass(), fieldName);
+                if (rObject != null) {
                     if (rObject instanceof Collection) {
                         Collection<?> c = (Collection<?>) rObject;
                         c.clear();
@@ -167,15 +162,11 @@ public class AccessorInterceptor {
                         m.clear();
                         m.putAll((Map) arg);
                     }
-                }
-                if (rObject != null) {
-                    arg = rObject;
-                }
-                if (isCollectionIndex) {
-                    removeIndex(liveMap, me, field);
-                    if (originalArg != null) {
-                        storeIndex(field, me, originalArg);
+                    if (isCollectionIndex) {
+                        removeIndex(liveMap, me, field);
+                        storeIndex(field, me, arg);
                     }
+                    arg = rObject;
                 }
             }
 

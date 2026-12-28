@@ -117,14 +117,25 @@ public class RedissonObjectBuilder {
         if (mapped != null && !RObject.class.isAssignableFrom(fieldType)
                 && ClassUtils.getAnnotation(clazz, REntity.class).fieldTransformation() == TransformationMode.IMPLEMENTATION_BASED) {
             try {
-                // Use the declared type, not the runtime implementation passed to persist/merge.
-                // Map and List must keep their write-through behavior, even for HashMap and List.of inputs.
                 Field field = ClassUtils.getDeclaredField(clazz, fieldName);
-                if (!field.getType().isInterface() && !field.getType().isAssignableFrom(mapped)
-                        && !field.isAnnotationPresent(RIndex.class)
+                if (!field.isAnnotationPresent(RIndex.class)
                         && !field.isAnnotationPresent(RCascade.class)
                         && !field.isAnnotationPresent(RObjectField.class)) {
-                    return null;
+                    // A concrete field can expose a Redis-backed collection through an interface getter.
+                    String name = "get" + Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
+                    Method getter = ClassUtils.searchForMethod(clazz, name, new Class<?>[0]);
+                    Class<?> returnType = getter != null ? getter.getReturnType() : field.getType();
+                    if (returnType == Object.class) {
+                        return null;
+                    }
+                    if (!returnType.isAssignableFrom(mapped)) {
+                        // LinkedList also implements Deque, but a List getter needs a RedissonList.
+                        mapped = getMappedClass(returnType);
+                        if (mapped == null || !returnType.isAssignableFrom(mapped)) {
+                            return null;
+                        }
+                        fieldType = returnType;
+                    }
                 }
             } catch (NoSuchFieldException e) {
                 throw new IllegalArgumentException(e);
