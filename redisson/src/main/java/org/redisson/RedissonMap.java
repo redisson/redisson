@@ -17,6 +17,7 @@ package org.redisson;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.DefaultThreadFactory;
 import org.redisson.api.*;
 import org.redisson.api.MapOptions.WriteMode;
 import org.redisson.api.listener.MapIncrListener;
@@ -1288,7 +1289,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
             this.replace = replace;
             this.parallelism = parallelism;
             // A synchronous loadAll caller may itself occupy the last shared executor thread.
-            executor = Executors.newFixedThreadPool(parallelism);
+            executor = Executors.newFixedThreadPool(parallelism, new DefaultThreadFactory("redisson-map-loader", true));
         }
 
         RFuture<Void> start() {
@@ -1303,8 +1304,18 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         }
 
         private RFuture<Void> start(Runnable init) {
-            result.whenComplete((r, e) -> executor.shutdown());
-            CompletableFuture.runAsync(init, executor).thenRun(this::requestKey).exceptionally(this::fail);
+            result.whenComplete((r, e) -> {
+                if (e instanceof RedissonShutdownException) {
+                    executor.shutdownNow();
+                } else {
+                    executor.shutdown();
+                }
+            });
+            if (!getServiceManager().isShuttingDown()) {
+                CompletableFuture.runAsync(init, executor).thenRun(this::requestKey).exceptionally(this::fail);
+            }
+            // Waiting for a key lock may outlive the client's subscription to unlock messages.
+            getServiceManager().failOnShutdown(result);
             return new CompletableFutureWrapper<>(result);
         }
 

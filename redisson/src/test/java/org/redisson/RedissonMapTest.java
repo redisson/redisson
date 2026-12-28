@@ -108,6 +108,48 @@ public class RedissonMapTest extends BaseMapTest {
     }
 
     @Test
+    public void testLoadAllShutdownWhileWaitingForKeyLock() throws Exception {
+        CompletableFuture<Thread> worker = new CompletableFuture<>();
+        MapLoader<Integer, Integer> loader = new MapLoader<Integer, Integer>() {
+            @Override
+            public Integer load(Integer key) {
+                return key;
+            }
+
+            @Override
+            public Iterable<Integer> loadAllKeys() {
+                worker.complete(Thread.currentThread());
+                return List.of(1);
+            }
+        };
+        RedissonClient client = Redisson.create(new Config(redisson.getConfig()));
+        RMap<Integer, Integer> map = client.getMap(org.redisson.api.options.MapOptions
+                .<Integer, Integer>name("waitingForLoad").loader(loader));
+        RedissonLock lock = (RedissonLock) redisson.getMap(map.getName()).getLock(1);
+        lock.lock();
+        try {
+            CompletableFuture<Void> result = map.loadAllAsync(true, 1).toCompletableFuture();
+            try {
+                Thread thread = worker.get(5, TimeUnit.SECONDS);
+                Awaitility.await().atMost(5, TimeUnit.SECONDS)
+                        .until(() -> redisson.getTopic(lock.getChannelName()).countSubscribers() > 0);
+                client.shutdown(0, 2, TimeUnit.SECONDS);
+                ExecutionException failure = Assertions.assertThrows(ExecutionException.class,
+                        () -> result.get(3, TimeUnit.SECONDS));
+                assertThat(failure.getCause()).isInstanceOf(RedissonShutdownException.class);
+                assertThat(thread.isDaemon()).isTrue();
+                Awaitility.await().atMost(3, TimeUnit.SECONDS).until(() -> !thread.isAlive());
+                assertThat(map.loadAllAsync(Set.of(1), true, 1).toCompletableFuture()).isCompletedExceptionally();
+            } finally {
+                result.cancel(false);
+            }
+        } finally {
+            lock.unlock();
+            client.shutdown();
+        }
+    }
+
+    @Test
     public void testConcurrentLoadAllSerializesRefreshOfSameKey() throws Exception {
         CompletableFuture<Integer> first = new CompletableFuture<>();
         CountDownLatch started = new CountDownLatch(1);
