@@ -1255,7 +1255,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
                     while (iterator.hasNext()) {
                         String command = iterator.next();
                         if (msg.startsWith("ERR unknown command")
-                                && msg.toUpperCase(Locale.ROOT).contains(command)) {
+                                && msg.toUpperCase(Locale.ENGLISH).contains(command)) {
                             iterator.remove();
                             break;
                         }
