@@ -124,7 +124,10 @@ public class RedissonObjectBuilder {
                     // A concrete field can expose a Redis-backed collection through an interface getter.
                     String name = "get" + Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
                     Method getter = ClassUtils.searchForMethod(clazz, name, new Class<?>[0]);
-                    Class<?> returnType = getter != null ? getter.getReturnType() : field.getType();
+                    Class<?> returnType = field.getType();
+                    if (getter != null) {
+                        returnType = getter.getReturnType();
+                    }
                     if (returnType == Object.class) {
                         return null;
                     }
