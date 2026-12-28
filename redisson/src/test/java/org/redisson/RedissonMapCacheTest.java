@@ -336,6 +336,7 @@ public class RedissonMapCacheTest extends BaseMapTest {
         map.put("manual", "L", 3, TimeUnit.MINUTES);
         assertThat(map.replace("manual", "L", "new")).isTrue();
         assertThat(map.remainTimeToLive("manual")).isGreaterThan(60000);
+        map.destroy();
     }
 
     @Test
@@ -352,6 +353,7 @@ public class RedissonMapCacheTest extends BaseMapTest {
         RMapCache<String, String> reader = redisson.getMapCache("numbers", StringCodec.INSTANCE);
         await().atMost(Duration.ofSeconds(5)).until(() -> reader.get("other") == null);
         assertThat(reader.get("count")).isEqualTo("2");
+        map.destroy();
     }
 
     @Test

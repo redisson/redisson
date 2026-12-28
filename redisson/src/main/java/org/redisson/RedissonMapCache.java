@@ -72,9 +72,9 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
             "end; ";
 
     private static final String CLEAR_LOADER_TTL = IS_LOADER_VALUE +
-            "local function clearLoaderTtl(value, pos) " +
+            "local function clearLoaderTtl(value, pos, timeoutSet, key) " +
             "    if isLoaderValue(value, pos) then " +
-            "        redis.call('zrem', KEYS[2], ARGV[2]); " +
+            "        redis.call('zrem', timeoutSet, key); " +
             "    end; " +
             "end; ";
 
@@ -1054,7 +1054,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                             + "end; "
                         + "end; "
 
-                        + "clearLoaderTtl(value, pos); "
+                        + "clearLoaderTtl(value, pos, KEYS[2], ARGV[2]); "
                         + "local newValue = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
                         + "redis.call('hset', KEYS[1], ARGV[2], newValue); "
                         + "redis.call('del', KEYS[8] .. ARGV[2]); "
@@ -1301,7 +1301,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                 + "redis.call(ARGV[4], KEYS[4], msg); "
                             + "end;"
                         + "end; "
-                        + "clearLoaderTtl(value, pos); "
+                        + "clearLoaderTtl(value, pos, KEYS[2], ARGV[2]); "
                         + "local newValuePack = struct.pack('dLc0', t, string.len(newValue), newValue); "
                         + "redis.call('hset', KEYS[1], ARGV[2], newValuePack); "
 
@@ -2575,7 +2575,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                                     + "expireDate = math.min(expireDate, tonumber(expireIdle)) "
                                 + "end; "
                             + "end; "
-                            + "clearLoaderTtl(v, pos); "
+                            + "clearLoaderTtl(v, pos, KEYS[2], ARGV[2]); "
                             + "if expireDate <= tonumber(ARGV[1]) then "
                                 + "redis.call('zrem', KEYS[2], ARGV[2]); "
                                 + "redis.call('zrem', KEYS[3], ARGV[2]); "
@@ -2655,7 +2655,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                         + "if value ~= false then "
                             + "local t, oldval, pos = struct.unpack('dLc0', value); "
                             + "local val = struct.pack('dLc0', 0, string.len(ARGV[3]), ARGV[3]); "
-                            + "clearLoaderTtl(value, pos); "
+                            + "clearLoaderTtl(value, pos, KEYS[2], ARGV[2]); "
                             + "redis.call('hset', KEYS[1], ARGV[2], val); "
 
                             + "if hasListeners ~= false then "
@@ -2980,7 +2980,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                     "redis.call(ARGV[5], KEYS[4], msg); " +
                 "end; " +
 
-            "    clearLoaderTtl(v, pos); " +
+            "    clearLoaderTtl(v, pos, KEYS[2], ARGV[2]); " +
             "    local value = struct.pack('dLc0', t, string.len(ARGV[4]), ARGV[4]); " +
             "    redis.call('hset', KEYS[1], ARGV[2], value); " +
             "    return 1; " +
@@ -3017,7 +3017,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "if expireDate <= tonumber(ARGV[1]) then " +
                 "    return 0; " +
                 "end; " +
-                "clearLoaderTtl(value, pos); " +
+                "clearLoaderTtl(value, pos, KEYS[2], ARGV[2]); " +
                 "local value = struct.pack('dLc0', t, string.len(ARGV[3]), ARGV[3]); " +
                 "redis.call('hset', KEYS[1], ARGV[2], value); " +
 
@@ -3060,7 +3060,7 @@ public class RedissonMapCache<K, V> extends RedissonMap<K, V> implements RMapCac
                 "end; " +
 
                 "local hasListeners = redis.call('hget', KEYS[5], 'has-listeners'); " +
-                "clearLoaderTtl(value, pos); " +
+                "clearLoaderTtl(value, pos, KEYS[2], ARGV[2]); " +
                 "local value = struct.pack('dLc0', t, string.len(ARGV[3]), ARGV[3]); " +
                 "redis.call('hset', KEYS[1], ARGV[2], value); " +
                 "if hasListeners ~= false then " +
