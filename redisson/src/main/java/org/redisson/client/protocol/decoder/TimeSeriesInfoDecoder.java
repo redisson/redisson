@@ -79,9 +79,9 @@ public class TimeSeriesInfoDecoder implements MultiDecoder<TSInfo> {
             } else if ("chunkSize".equals(name)) {
                 chunkSize = TimeSeriesReplyValues.toLong(value);
             } else if ("chunkType".equals(name)) {
-                chunkType = TSEncoding.valueOf(value.toString().toUpperCase(Locale.ROOT));
+                chunkType = TSEncoding.valueOf(value.toString().toUpperCase(Locale.ENGLISH));
             } else if ("duplicatePolicy".equals(name)) {
-                duplicatePolicy = TSDuplicatePolicy.valueOf(value.toString().toUpperCase(Locale.ROOT));
+                duplicatePolicy = TSDuplicatePolicy.valueOf(value.toString().toUpperCase(Locale.ENGLISH));
             } else if ("labels".equals(name)) {
                 labels = TimeSeriesReplyValues.toLabels((List<Object>) value);
             } else if ("sourceKey".equals(name)) {

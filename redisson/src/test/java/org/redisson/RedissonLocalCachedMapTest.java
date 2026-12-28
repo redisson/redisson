@@ -524,7 +524,7 @@ public class RedissonLocalCachedMapTest extends BaseMapTest {
 
             Config config = clusterClient.getConfig();
             config.setCommandMapper(command -> {
-                issuedCommands.add(command.toUpperCase(Locale.ROOT));
+                issuedCommands.add(command.toUpperCase(Locale.ENGLISH));
                 return command;
             });
 

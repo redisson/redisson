@@ -747,7 +747,7 @@ public class CommandAsyncService implements CommandAsyncExecutor {
         }
         String message = error.getMessage();
         return message.startsWith("ERR unknown command")
-                || (message.startsWith("NOPERM") && message.contains("'" + variant.name().toLowerCase(Locale.ROOT) + "'"));
+                || (message.startsWith("NOPERM") && message.contains("'" + variant.name().toLowerCase(Locale.ENGLISH) + "'"));
     }
 
     private <V, R> RFuture<R> readOnlyVariantAsync(ReadOnlyVariant variant, NodeSource source, Codec codec, RedisCommand<V> command,

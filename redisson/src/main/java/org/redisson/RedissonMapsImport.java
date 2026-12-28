@@ -237,7 +237,7 @@ public class RedissonMapsImport<K, V> implements RMapsImport<K, V> {
             if (message == null) {
                 continue;
             }
-            String lowerCased = message.toLowerCase(Locale.ROOT);
+            String lowerCased = message.toLowerCase(Locale.ENGLISH);
             if (lowerCased.contains("unknown command") || lowerCased.contains("unknown subcommand")) {
                 return true;
             }
