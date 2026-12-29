@@ -151,7 +151,7 @@ public class AccessorInterceptor {
             }
 
             if (!(arg instanceof RObject) && (arg instanceof Collection || arg instanceof Map)) {
-                RObject rObject = commandExecutor.getObjectBuilder().createObjectIfNeeded(id, entityClass, arg.getClass(), fieldName);
+                RObject rObject = commandExecutor.getObjectBuilder().createObjectForSetter(id, entityClass, field, arg);
                 if (rObject != null) {
                     if (rObject instanceof Collection) {
                         Collection<?> c = (Collection<?>) rObject;

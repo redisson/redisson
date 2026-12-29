@@ -541,7 +541,10 @@ Applied to a class. The behaviour of each type of RLO can be customised through 
 
 * `namingScheme` - You can specify a naming scheme which tells Redisson how to assign key names for each instance of this class. It is used to create a reference to an existing Redisson Live Object and materialising a new one in redis. It defaults to use Redisson provided `DefaultNamingScheme`.
 * `codec` - You can tell Redisson which `Codec` class you want to use for the RLO. Redisson will use an instance pool to locate the instance based on the class type. It defaults to `JsonJacksonCodec` provided by Redisson.
-* `fieldTransformation` - The default `ANNOTATION_BASED` mode converts supported Java collections to Redisson objects. With `IMPLEMENTATION_BASED`, the return type of the getter determines whether an unannotated collection can be Redis-backed. For example, a `Map` getter can return a Redis-backed map even if the field is a `HashMap`. Use `Map` or `List` getters for linked Live Objects and write-through updates, including when assigning a collection through a setter or calling `persist` or `merge` with multiple objects. A getter returning `HashMap` requires a plain value. Call the setter to save changes to it.
+* `fieldTransformation` - The default `ANNOTATION_BASED` mode converts supported Java collections to Redisson objects. With `IMPLEMENTATION_BASED`, the way you write an unannotated collection matters.
+    * Direct setters and the varargs forms of `persist` and `merge` use the codec for ordinary collection values. Call the setter again to save changes to the returned copy.
+    * Single-object `persist` and `merge` keep supported collections Redis-backed when the getter can return the Redisson object. For example, a `Map` or `Object` getter can return an `RMap`. A `HashMap` getter requires a plain value. A getter can also create an empty Redis-backed collection on first access if the declared field type has a supported mapping.
+    * For collections of attached Live Objects, use a compatible getter such as `List<Order>`. Redisson stores direct collection elements and map keys or values that are Live Objects by reference.
 
 **@RCache**  
 Applied to a class. Allows to store in local cache each instance of the defined class. Annotation settings:  

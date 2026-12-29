@@ -112,24 +112,48 @@ public class RedissonObjectBuilder {
         liveMap.fastPut(fieldName, ar);
     }
     
+    RObject createObjectForSetter(Object id, Class<?> clazz, Field field, Object value) {
+        // Setters (including batch writes) store ordinary values through the codec in this mode.
+        // Attached objects, however, must be stored by reference, never as serialized proxies.
+        if (ClassUtils.getAnnotation(clazz, REntity.class).fieldTransformation() == TransformationMode.IMPLEMENTATION_BASED
+                && !requiresRedissonObject(field) && !containsLiveObjects(value)) {
+            return null;
+        }
+        RObject result = createObjectIfNeeded(id, clazz, value.getClass(), field.getName());
+        if (result == null) {
+            throw new IllegalArgumentException("Unsupported collection type " + value.getClass().getName()
+                    + " for field " + field.getName());
+        }
+        return result;
+    }
+
+    private boolean containsLiveObjects(Object value) {
+        if (value instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) value;
+            return map.entrySet().stream().anyMatch(e -> e.getKey() instanceof RLiveObject || e.getValue() instanceof RLiveObject);
+        }
+        return ((Collection<?>) value).stream().anyMatch(RLiveObject.class::isInstance);
+    }
+
+    private boolean requiresRedissonObject(Field field) {
+        return field.isAnnotationPresent(RIndex.class)
+                || field.isAnnotationPresent(RCascade.class)
+                || field.isAnnotationPresent(RObjectField.class);
+    }
+
     public RObject createObjectIfNeeded(Object id, Class<?> clazz, Class<?> fieldType, String fieldName) {
         Class<? extends RObject> mapped = getMappedClass(fieldType);
         if (mapped != null && !RObject.class.isAssignableFrom(fieldType)
                 && ClassUtils.getAnnotation(clazz, REntity.class).fieldTransformation() == TransformationMode.IMPLEMENTATION_BASED) {
             try {
                 Field field = ClassUtils.getDeclaredField(clazz, fieldName);
-                if (!field.isAnnotationPresent(RIndex.class)
-                        && !field.isAnnotationPresent(RCascade.class)
-                        && !field.isAnnotationPresent(RObjectField.class)) {
+                if (!requiresRedissonObject(field)) {
                     // A concrete field can expose a Redis-backed collection through an interface getter.
                     String name = "get" + Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
                     Method getter = ClassUtils.searchForMethod(clazz, name, new Class<?>[0]);
                     Class<?> returnType = field.getType();
                     if (getter != null) {
                         returnType = getter.getReturnType();
-                    }
-                    if (returnType == Object.class) {
-                        return null;
                     }
                     if (!returnType.isAssignableFrom(mapped)) {
                         // LinkedList also implements Deque, but a List getter needs a RedissonList.
