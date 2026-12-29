@@ -47,6 +47,8 @@ public class CacheConfig {
 
     private EvictionMode evictionMode = EvictionMode.LRU;
 
+    private boolean useTTLOnlyRead;
+
     private List<MapEntryListener> listeners = new ArrayList<>();
 
     /**
@@ -114,6 +116,22 @@ public class CacheConfig {
     public CacheConfig setEvictionMode(EvictionMode evictionMode) {
         this.evictionMode = evictionMode;
         return this;
+    }
+
+    public boolean isUseTTLOnlyRead() {
+        return useTTLOnlyRead;
+    }
+
+    /**
+     * Opt in to TTL-only reads when max idle time is disabled. Defaults to false.
+     * Reads do not affect LRU order or LFU counts, so eviction reflects write activity.
+     * Depending on the configured read mode, a replica may serve a stale value after
+     * a put or eviction. Cache loaders still recheck the primary under the lock.
+     *
+     * @param useTTLOnlyRead true to use TTL-only reads
+     */
+    public void setUseTTLOnlyRead(boolean useTTLOnlyRead) {
+        this.useTTLOnlyRead = useTTLOnlyRead;
     }
 
     public long getMaxIdleTime() {
@@ -225,6 +243,7 @@ public class CacheConfig {
                 ", maxIdleTime=" + maxIdleTime +
                 ", maxSize=" + maxSize +
                 ", evictionMode=" + evictionMode +
+                ", useTTLOnlyRead=" + useTTLOnlyRead +
                 ", listeners=" + listeners +
                 '}';
     }
