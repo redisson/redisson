@@ -23,6 +23,7 @@ import org.redisson.api.LocalCachedMapOptions.SyncStrategy;
 import org.redisson.api.listener.LocalCacheInvalidateListener;
 import org.redisson.api.listener.LocalCacheUpdateListener;
 import org.redisson.cache.*;
+import org.redisson.client.RedisResponseTimeoutException;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.codec.StringCodec;
@@ -118,7 +119,7 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
 
             @Override
             protected void onSubscribe() {
-                clearPendingIncrements();
+                clearPendingIncrements(false);
                 super.onSubscribe();
             }
 
@@ -441,7 +442,7 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     @Override
     public void destroy() {
         super.destroy();
-        clearPendingIncrements();
+        clearPendingIncrements(true);
         cache.clear();
         if (isUseObjectAsCacheKey) {
             cacheKeyMap.clear();
@@ -847,10 +848,21 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
         return new CompletableFutureWrapper<>(f);
     }
 
-    private void clearPendingIncrements() {
+    private void clearPendingIncrements(boolean destroy) {
         increments.forEach((key, state) -> increments.computeIfPresent(key, (k, pending) -> {
             pending.replies.values().forEach(Timeout::cancel);
-            return null;
+            if (destroy) {
+                return null;
+            }
+            // A new subscription cannot deliver the missing publications. Commands without
+            // a reply may still execute, so keep matching their replies and publications.
+            pending.commands.removeAll(pending.replies.keySet());
+            pending.replies.clear();
+            pending.lastReply = null;
+            if (pending.commands.isEmpty()) {
+                return null;
+            }
+            return pending;
         }));
     }
 
@@ -1023,6 +1035,13 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
                 }
             } else if (res != null) {
                 cachePut(cacheKey, key, res);
+            }
+            if (error instanceof RedisResponseTimeoutException) {
+                // The script may still run after the caller has timed out, even with sync disabled.
+                CacheValue current = cache.get(cacheKey);
+                if (current != null) {
+                    listener.invalidate(cacheKey, current);
+                }
             }
         });
         if (orderedUpdate) {

@@ -167,7 +167,8 @@ public abstract class LocalCacheListener {
             });
         }
 
-        if (options.getReconnectionStrategy() != ReconnectionStrategy.NONE) {
+        // Even with NONE, an UPDATE writer must stop waiting for publications lost during a disconnect.
+        if (options.getReconnectionStrategy() != ReconnectionStrategy.NONE || reconcileLocalWrites()) {
             addReconnectionListener();
         }
 
