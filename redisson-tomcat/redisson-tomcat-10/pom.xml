@@ -27,7 +27,7 @@
         <dependency>
             <groupId>org.apache.tomcat.embed</groupId>
             <artifactId>tomcat-embed-jasper</artifactId>
-            <version>10.1.63</version>
+            <version>11.0.30</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
