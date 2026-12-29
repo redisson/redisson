@@ -77,6 +77,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     private final long timeout;
     final List<TransactionalOperation> operations;
     final Map<HashValue, MapEntry> state = new HashMap<>();
+    // Reuse the lock-owner thread id per key so async/reactive chains that
+    // continue on another thread can re-enter the same transactional lock.
+    final Map<HashValue, Long> lockedKeysThreadIds = new HashMap<>();
     final RMap<K, V> map;
     Boolean deleted;
     boolean hasExpiration;
@@ -782,9 +785,13 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
-        return executeLocked(key, () -> {
-            HashValue keyHash = toKeyHash(key);
+        HashValue keyHash = toKeyHash(key);
+        // Prefer the thread id that already owns this key's transactional lock.
+        // Async/reactive continuations usually run on another thread; using a new
+        // id would wait for the lock held by the same transaction.
+        long threadId = lockedKeysThreadIds.getOrDefault(keyHash, Thread.currentThread().getId());
+        return executeLocked(threadId, timeout, () -> {
+            lockedKeysThreadIds.putIfAbsent(keyHash, threadId);
             MapEntry entry = state.get(keyHash);
             if (entry != null) {
                 operations.add(new MapFastReplaceOperation(map, key, value, transactionId, threadId));
@@ -796,14 +803,16 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(true);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(new MapFastReplaceOperation(map, key, value, transactionId, threadId));
                 if (res != null) {
                     state.put(keyHash, new MapEntry(key, value));
                 }
                 return res != null;
             });
-        });
+        }, getLock(key));
     }
 
     protected <R> RFuture<R> executeLocked(K key, Supplier<CompletionStage<R>> runnable) {

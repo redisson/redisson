@@ -61,6 +61,38 @@ public class RedissonTransactionalLocalCachedMapTest extends RedisDockerTest {
     }
 
     @Test
+    public void testFastReplaceMissingKeyWithMapLoader() {
+        Map<String, String> externalStore = new HashMap<>();
+        // Key is only in the loader store, not in Redis. fastReplace must not
+        // block on the entry lock while MapLoader tries to acquire it.
+        externalStore.put("1", "loaded");
+
+        LocalCachedMapOptions<String, String> opts = LocalCachedMapOptions
+                .<String, String>name("fastReplaceLoader")
+                .loader(new MapLoader<>() {
+                    @Override
+                    public String load(String key) {
+                        return externalStore.get(key);
+                    }
+
+                    @Override
+                    public Iterable<String> loadAllKeys() {
+                        return externalStore.keySet();
+                    }
+                });
+
+        RLocalCachedMap<String, String> lcMap = redisson.getLocalCachedMap(opts);
+
+        RTransaction tx = redisson.createTransaction(TransactionOptions.defaults());
+        RLocalCachedMap<String, String> txMap = tx.getLocalCachedMap(lcMap);
+
+        assertThat(txMap.fastReplace("1", "a")).isFalse();
+        tx.commit();
+
+        assertThat(lcMap.get("1")).isEqualTo("loaded");
+    }
+
+    @Test
     public void testDisabledKeys() {
         new MockUp<RedissonListMultimapCache>() {
             @Mock

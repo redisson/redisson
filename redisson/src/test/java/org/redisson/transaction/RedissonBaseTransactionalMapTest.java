@@ -11,9 +11,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -206,6 +208,32 @@ public abstract class RedissonBaseTransactionalMapTest extends RedisDockerTest {
         assertThat(m.get("3")).isEqualTo("30");
         assertThat(m.get("5")).isNull();
         assertThat(m.size()).isEqualTo(2);
+    }
+
+    @Test
+    public void testFastReplaceAsyncSameKeyChain() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+        m.put("1", "0");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        // Continuations usually run on another thread; the second write must
+        // re-enter the transactional lock owned by the first write.
+        Boolean replaced = map.fastReplaceAsync("1", "a")
+                .thenCompose(r -> {
+                    assertThat(r).isTrue();
+                    return map.fastReplaceAsync("1", "b");
+                })
+                .thenCompose(r -> {
+                    assertThat(r).isTrue();
+                    return transaction.commitAsync().thenApply(v -> r);
+                })
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(replaced).isTrue();
+        assertThat(m.get("1")).isEqualTo("b");
     }
     
     @Test
