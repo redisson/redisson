@@ -1,5 +1,9 @@
 package org.redisson;
 
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -8,10 +12,13 @@ import org.redisson.api.RTopic;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.listener.MessageListener;
 import org.redisson.api.listener.StatusListener;
+import org.redisson.client.DefaultNettyHook;
 import org.redisson.client.RedisClient;
 import org.redisson.client.RedisClientConfig;
 import org.redisson.client.RedisConnection;
 import org.redisson.client.RedisException;
+import org.redisson.client.handler.CommandsQueuePubSub;
+import org.redisson.client.protocol.CommandData;
 import org.redisson.client.protocol.RedisCommands;
 import org.redisson.cluster.ClusterNodeInfo;
 import org.redisson.config.Config;
@@ -29,6 +36,47 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class RedissonShardedTopicTest extends RedisDockerTest {
+
+    @Test
+    public void testSubscribeRetriesAfterChannelClosed() {
+        AtomicInteger attempts = new AtomicInteger();
+        Config config = createConfig();
+        config.setNettyHook(new DefaultNettyHook() {
+            @Override
+            public void afterChannelInitialization(Channel channel) {
+                ChannelHandlerContext queue = channel.pipeline().context(CommandsQueuePubSub.class);
+                if (queue == null) {
+                    return;
+                }
+                // Close with SSUBSCRIBE queued, before it reaches the socket.
+                channel.pipeline().addBefore(queue.name(), "closeOnce", new ChannelOutboundHandlerAdapter() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                        if (msg instanceof CommandData && ((CommandData<?, ?>) msg).getCommand() == RedisCommands.SSUBSCRIBE
+                                && attempts.incrementAndGet() == 1) {
+                            ctx.close();
+                            return;
+                        }
+                        super.write(ctx, msg, promise);
+                    }
+                });
+            }
+        });
+
+        RedissonClient client = Redisson.create(config);
+        try {
+            RShardedTopic topic = client.getShardedTopic("test");
+            AtomicReference<String> received = new AtomicReference<>();
+            int id = topic.addListener(String.class, (channel, message) -> received.set(message));
+            assertThat(attempts.get()).isEqualTo(2);
+            topic.publish("message");
+            Awaitility.await().untilAsserted(() -> assertThat(received.get()).isEqualTo("message"));
+            topic.removeListener(id);
+            assertThat(topic.countSubscribers()).isZero();
+        } finally {
+            client.shutdown();
+        }
+    }
 
     @Test
     public void testInvalidCommand() {

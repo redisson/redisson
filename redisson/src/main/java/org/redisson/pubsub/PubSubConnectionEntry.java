@@ -35,6 +35,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  *
@@ -180,6 +181,11 @@ public class PubSubConnectionEntry {
 
     public void subscribe(Codec codec, List<ChannelName> channelNames, CompletableFuture<PubSubConnectionEntry> pm,
                           PubSubType type, AsyncSemaphore lock, RedisPubSubListener<?>[] listeners) {
+        subscribe(codec, channelNames, pm, type, lock, listeners, pm::completeExceptionally);
+    }
+
+    void subscribe(Codec codec, List<ChannelName> channelNames, CompletableFuture<PubSubConnectionEntry> pm,
+                   PubSubType type, AsyncSemaphore lock, RedisPubSubListener<?>[] listeners, Consumer<Throwable> onFailure) {
         CompletableFuture<PubSubConnectionEntry> pp = new CompletableFuture<>();
         pp.whenComplete((r, e) -> {
             if (e != null) {
@@ -192,7 +198,11 @@ public class PubSubConnectionEntry {
                 }
                 CompletableFuture<Void> ff = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
                 ff.whenComplete((rr, ee) -> {
-                    pm.completeExceptionally(e);
+                    if (ee != null) {
+                        pm.completeExceptionally(e);
+                        return;
+                    }
+                    onFailure.accept(e);
                 });
                 return;
             }
