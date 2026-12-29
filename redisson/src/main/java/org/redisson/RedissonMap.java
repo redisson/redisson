@@ -1277,7 +1277,7 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
 
         private final boolean replace;
         private final int parallelism;
-        private final ExecutorService executor;
+        private final ThreadPoolExecutor executor;
         private final CompletableFuture<Void> result = new CompletableFuture<>();
         private Iterator<? extends K> keys;
         private AsyncIterator<K> asyncKeys;
@@ -1289,7 +1289,10 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
             this.replace = replace;
             this.parallelism = parallelism;
             // A synchronous loadAll caller may itself occupy the last shared executor thread.
-            executor = Executors.newFixedThreadPool(parallelism, new DefaultThreadFactory("redisson-map-loader", true));
+            // An async key lock can outlive every queued task. Retire idle workers while waiting.
+            executor = new ThreadPoolExecutor(parallelism, parallelism, 1, TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<>(), new DefaultThreadFactory("redisson-map-loader", true));
+            executor.allowCoreThreadTimeOut(true);
         }
 
         RFuture<Void> start() {

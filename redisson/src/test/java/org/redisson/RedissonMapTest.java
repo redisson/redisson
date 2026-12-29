@@ -108,6 +108,58 @@ public class RedissonMapTest extends BaseMapTest {
     }
 
     @Test
+    public void testLoadAllReleasesIdleWorkersWhileWaitingForKeyLock() throws Exception {
+        int refreshes = 4;
+        CountDownLatch otherKeys = new CountDownLatch(refreshes);
+        CountDownLatch lockedKeys = new CountDownLatch(refreshes);
+        Queue<Thread> workers = new ConcurrentLinkedQueue<>();
+        MapLoader<Integer, Integer> loader = new MapLoader<Integer, Integer>() {
+            @Override
+            public Integer load(Integer key) {
+                if (key == 1) {
+                    lockedKeys.countDown();
+                } else {
+                    workers.add(Thread.currentThread());
+                    otherKeys.countDown();
+                }
+                return key;
+            }
+
+            @Override
+            public Iterable<Integer> loadAllKeys() {
+                workers.add(Thread.currentThread());
+                return List.of(1, 2);
+            }
+        };
+        RMap<Integer, Integer> map = redisson.getMap(org.redisson.api.options.MapOptions
+                .<Integer, Integer>name("refreshWhileLocked").loader(loader));
+        RedissonClient owner = Redisson.create(new Config(redisson.getConfig()));
+        List<CompletableFuture<Void>> calls = new ArrayList<>();
+        try {
+            RedissonLock lock = (RedissonLock) owner.getMap(map.getName()).getLock(1);
+            lock.lock();
+            try {
+                for (int i = 0; i < refreshes; i++) {
+                    calls.add(map.loadAllAsync(true, 2).toCompletableFuture());
+                }
+                assertThat(otherKeys.await(5, TimeUnit.SECONDS)).isTrue();
+                Awaitility.await().atMost(5, TimeUnit.SECONDS)
+                        .until(() -> workers.stream().noneMatch(Thread::isAlive));
+                assertThat(lockedKeys.getCount()).isEqualTo(refreshes);
+                assertThat(calls).allMatch(call -> !call.isDone());
+            } finally {
+                lock.unlock();
+            }
+
+            CompletableFuture.allOf(calls.toArray(new CompletableFuture<?>[0])).get(10, TimeUnit.SECONDS);
+            assertThat(lockedKeys.getCount()).isZero();
+            assertThat(map.readAllMap()).containsExactlyInAnyOrderEntriesOf(Map.of(1, 1, 2, 2));
+        } finally {
+            owner.shutdown();
+        }
+    }
+
+    @Test
     public void testLoadAllShutdownWhileWaitingForKeyLock() throws Exception {
         CompletableFuture<Thread> worker = new CompletableFuture<>();
         MapLoader<Integer, Integer> loader = new MapLoader<Integer, Integer>() {
