@@ -17,7 +17,10 @@ public class ConfigTest {
                 .setTcpUserTimeout(17000)
                 .setTcpNoDelay(false);
 
+        config.setUseEvalOnNoScript(true);
         Config copy = new Config(config);
+
+        assertThat(copy.isUseEvalOnNoScript()).isTrue();
 
         assertThat(copy.isTcpKeepAlive()).isFalse();
         assertThat(copy.getTcpKeepAliveCount()).isEqualTo(7);
@@ -33,5 +36,6 @@ public class ConfigTest {
 
         assertThat(copy.isTcpKeepAlive()).isTrue();
         assertThat(copy.isTcpNoDelay()).isTrue();
+        assertThat(copy.isUseEvalOnNoScript()).isFalse();
     }
 }

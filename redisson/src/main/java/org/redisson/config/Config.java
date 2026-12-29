@@ -95,6 +95,8 @@ public class Config {
 
     private boolean useScriptCache = true;
 
+    private boolean useEvalOnNoScript;
+
     private int minCleanUpDelay = 5;
 
     private int maxCleanUpDelay = 30*60;
@@ -184,6 +186,7 @@ public class Config {
         setMaxCleanUpDelay(oldConf.getMaxCleanUpDelay());
         setCleanUpKeysAmount(oldConf.getCleanUpKeysAmount());
         setUseScriptCache(oldConf.isUseScriptCache());
+        setUseEvalOnNoScript(oldConf.isUseEvalOnNoScript());
         setKeepPubSubOrder(oldConf.isKeepPubSubOrder());
         setLockWatchdogTimeout(oldConf.getLockWatchdogTimeout());
         setLockWatchdogBatchSize(oldConf.getLockWatchdogBatchSize());
@@ -908,6 +911,25 @@ public class Config {
 
     public boolean isUseScriptCache() {
         return useScriptCache;
+    }
+
+    /**
+     * Defines whether to execute Lua scripts using EVAL when Redis returns
+     * a NOSCRIPT error during script cache execution.
+     * <p>
+     * Default is <code>false</code>.
+     *
+     * @param useEvalOnNoScript - <code>true</code> to execute scripts using EVAL
+     *                            after a NOSCRIPT error, <code>false</code> otherwise.
+     * @return config
+     */
+    public Config setUseEvalOnNoScript(boolean useEvalOnNoScript) {
+        this.useEvalOnNoScript = useEvalOnNoScript;
+        return this;
+    }
+
+    public boolean isUseEvalOnNoScript() {
+        return useEvalOnNoScript;
     }
 
     public int getMinCleanUpDelay() {
