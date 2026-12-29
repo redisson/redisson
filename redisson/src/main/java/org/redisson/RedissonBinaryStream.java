@@ -155,10 +155,12 @@ public class RedissonBinaryStream extends RedissonBucket<byte[]> implements RBin
         @Override
         public int write(ByteBuffer src) throws IOException {
             ByteBuf b = Unpooled.wrappedBuffer(src);
+            int len = b.readableBytes();
             get(commandExecutor.writeAsync(getRawName(), codec, RedisCommands.SETRANGE, getRawName(), position, b));
 
-            position += b.readableBytes();
-            return b.readableBytes();
+            position += len;
+            src.position(src.position() + len);
+            return len;
         }
 
         @Override
@@ -263,10 +265,12 @@ public class RedissonBinaryStream extends RedissonBucket<byte[]> implements RBin
         @Override
         public Future<Integer> write(ByteBuffer src) {
             ByteBuf b = Unpooled.wrappedBuffer(src);
+            int len = b.readableBytes();
             RFuture<Long> res = commandExecutor.writeAsync(getRawName(), codec, RedisCommands.SETRANGE, getRawName(), position, b);
             CompletionStage<Integer> f = res.thenApply(r -> {
-                position += b.readableBytes();
-                return b.readableBytes();
+                position += len;
+                src.position(src.position() + len);
+                return len;
             });
 
             return new CompletableFutureWrapper<>(f);
