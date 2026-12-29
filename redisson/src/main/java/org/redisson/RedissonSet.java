@@ -299,7 +299,7 @@ public class RedissonSet<V> extends RedissonExpirable implements RSet<V>, ScanIt
     @Override
     public RFuture<Boolean> moveAsync(String destination, V member) {
         String name = getRawName(member);
-        return commandExecutor.writeAsync(name, codec, RedisCommands.SMOVE, name, destination, encode(member));
+        return commandExecutor.writeAsync(name, codec, RedisCommands.SMOVE, name, mapName(destination), encode(member));
     }
 
     @Override

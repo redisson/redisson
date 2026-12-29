@@ -500,7 +500,7 @@ public class RedissonDelayedQueue<V> extends RedissonExpirable implements RDelay
                   + "return value; "
               + "end "
               + "return nil;",
-              Arrays.asList(this.queueName, timeoutSetName, queueName));
+              Arrays.asList(this.queueName, timeoutSetName, mapName(queueName)));
     }
 
     @Override

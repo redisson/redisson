@@ -482,7 +482,7 @@ public class RedissonPriorityQueue<V> extends BaseRedissonList<V> implements RPr
     public RFuture<V> pollLastAndOfferFirstToAsync(String queueName) {
         CompletionStage<V> f = sizeAsync().thenCompose(r -> {
             if (r > 0) {
-                return wrapLockedAsync(RedisCommands.RPOPLPUSH, getRawName(), queueName);
+                return wrapLockedAsync(RedisCommands.RPOPLPUSH, getRawName(), mapName(queueName));
             }
             return CompletableFuture.completedFuture(null);
         });
