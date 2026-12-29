@@ -378,39 +378,39 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
 
     @Override
     public ListIterator<V> listIterator() {
-        return listIterator(0);
+        return listIterator(fromIndex);
     }
 
     @Override
     public ListIterator<V> listIterator(int startIndex) {
-        if (startIndex < 0 || startIndex > toIndex.get() - fromIndex) {
+        if (startIndex < fromIndex || startIndex > toIndex.get()) {
             throw new IndexOutOfBoundsException("index: " + startIndex);
         }
 
         return new RedissonListIterator<V>(startIndex) {
             @Override
             public V getValue(int index) {
-                if (index >= toIndex.get() - fromIndex) {
+                if (index < fromIndex || index >= toIndex.get()) {
                     return null;
                 }
-                return RedissonSubList.this.getValue(fromIndex + index);
+                return RedissonSubList.this.getValue(index);
             }
 
             @Override
             public V remove(int index) {
-                V value = removeInner(index);
+                V value = removeInner(index - fromIndex);
                 toIndex.decrementAndGet();
                 return value;
             }
 
             @Override
             public void fastSet(int index, V value) {
-                RedissonSubList.this.fastSet(fromIndex + index, value);
+                RedissonSubList.this.fastSet(index, value);
             }
 
             @Override
             public void add(int index, V value) {
-                get(RedissonSubList.super.addAllAsync(fromIndex + index, Collections.singleton(value)));
+                get(RedissonSubList.super.addAllAsync(index, Collections.singleton(value)));
                 toIndex.incrementAndGet();
             }
         };
