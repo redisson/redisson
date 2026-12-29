@@ -15,6 +15,8 @@
  */
 package org.redisson.api.options;
 
+import java.time.Duration;
+
 /**
  * {@link org.redisson.api.RMapCache} instance options.
  *
@@ -34,6 +36,16 @@ public interface MapCacheOptions<K, V> extends ExMapOptions<MapCacheOptions<K, V
     static <K, V> MapCacheOptions<K, V> name(String name) {
         return new MapCacheParams<>(name);
     }
+
+    /**
+     * Sets the time to live for entries loaded by a {@link org.redisson.api.map.MapLoader}
+     * or {@link org.redisson.api.map.MapLoaderAsync}, including bulk loads.
+     * Does not affect explicit writes. Defaults to {@link Duration#ZERO} (no expiration).
+     *
+     * @param ttl zero or a duration of at least one millisecond
+     * @return MapCacheOptions instance
+     */
+    MapCacheOptions<K, V> loaderTimeToLive(Duration ttl);
 
     /**
      * Removes eviction task from memory if map is empty

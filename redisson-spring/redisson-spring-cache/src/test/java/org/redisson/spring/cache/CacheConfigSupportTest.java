@@ -103,6 +103,18 @@ public class CacheConfigSupportTest {
     }
 
     @Test
+    void ttlOnlyReadsRoundTripWithTheirOwnYamlKey() throws IOException {
+        String input = "testMap:\n  ttl: 1450000\n  useTTLOnlyRead: true\n";
+        Map<String, CacheConfig> configs = cacheConfigSupport.fromYAML(input);
+        assertThat(configs.get("testMap").getTTL()).isEqualTo(1450000);
+        assertThat(configs.get("testMap").isUseTTLOnlyRead()).isTrue();
+
+        String yaml = cacheConfigSupport.toYAML(configs);
+        assertThat(yaml).contains("ttl: 1450000", "useTTLOnlyRead: true");
+        assertThat(cacheConfigSupport.fromYAML(yaml).get("testMap").isUseTTLOnlyRead()).isTrue();
+    }
+
+    @Test
     void testMultipleCacheConfigs() throws IOException {
         String yaml = "cache1:\n" +
                 "  ttl: 1000000\n" +

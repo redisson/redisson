@@ -41,6 +41,39 @@ public class AbstractCacheMapTest {
                 Arguments.of("LRUCacheMap", (CacheFactory) LRUCacheMap::new));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void putIfAbsentReplacesExpiredEntry(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 100, 0);
+        AtomicInteger removals = new AtomicInteger();
+        map.removalListener(v -> removals.incrementAndGet());
+        map.put(1, 10);
+        Thread.sleep(200);
+
+        assertThat(map.putIfAbsent(1, 20)).isNull();
+        assertThat(map.putIfAbsent(1, 30)).isEqualTo(20);
+        assertThat(map.get(1)).isEqualTo(20);
+        assertThat(removals).hasValue(1);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void computeIfAbsentDoesNotReviveIdleEntries(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 0, 100);
+        AtomicInteger removals = new AtomicInteger();
+        map.removalListener(v -> removals.incrementAndGet());
+        map.put(1, 10);
+        map.put(2, 10);
+        Thread.sleep(200);
+
+        assertThat(map.computeIfAbsent(1, k -> 20)).isEqualTo(20);
+        assertThat(map.computeIfAbsent(1, k -> 30)).isEqualTo(20);
+        assertThat(map.get(1)).isEqualTo(20);
+        assertThat(map.computeIfAbsent(2, k -> null)).isNull();
+        assertThat(map).hasSize(1);
+        assertThat(removals).hasValue(2);
+    }
+
     // ------------------------------------------------------------------
     // Defect 1: computeIfPresent drops a mapping without onValueRemove
     // ------------------------------------------------------------------
@@ -300,6 +333,45 @@ public class AbstractCacheMapTest {
         assertThat(map.computeIfAbsent(2, k -> 20)).isEqualTo(20);
         assertThat(map.get(2)).isEqualTo(20);
         assertThat(map).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void otherLoadsEvictWhileOneRemovalIsBlocked(String name, CacheFactory factory) throws Exception {
+        AbstractCacheMap<Integer, Integer> map = factory.create(4, 0, 0);
+        for (int i = 0; i < 4; i++) {
+            map.put(i, i);
+        }
+        CountDownLatch removing = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        map.removalListener(entry -> {
+            if (entry.getKey() == 0) {
+                removing.countDown();
+                try {
+                    resume.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+        });
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> first = pool.submit(() -> map.computeIfAbsent(4, k -> k));
+            assertThat(removing.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> others = pool.submit(() -> {
+                for (int i = 5; i < 25; i++) {
+                    map.computeIfAbsent(i, k -> k);
+                }
+            });
+            others.get(5, TimeUnit.SECONDS);
+            assertThat(map.size()).isEqualTo(4);
+            resume.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(4);
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
     }
 
     @ParameterizedTest(name = "{0}")

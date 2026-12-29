@@ -15,6 +15,8 @@
  */
 package org.redisson.api.options;
 
+import java.time.Duration;
+
 /**
  *
  * @author Nikita Koksharov
@@ -25,6 +27,7 @@ package org.redisson.api.options;
 public final class MapCacheParams<K, V> extends BaseMapOptions<MapCacheOptions<K, V>, K, V> implements MapCacheOptions<K, V> {
 
     private final String name;
+    private Duration loaderTimeToLive = Duration.ZERO;
     private boolean removeEmptyEvictionTask;
 
     MapCacheParams(String name) {
@@ -33,6 +36,19 @@ public final class MapCacheParams<K, V> extends BaseMapOptions<MapCacheOptions<K
 
     public String getName() {
         return name;
+    }
+
+    @Override
+    public MapCacheOptions<K, V> loaderTimeToLive(Duration ttl) {
+        if (!ttl.isZero() && ttl.toMillis() <= 0) {
+            throw new IllegalArgumentException("ttl must be zero or at least one millisecond");
+        }
+        loaderTimeToLive = ttl;
+        return this;
+    }
+
+    public Duration getLoaderTimeToLive() {
+        return loaderTimeToLive;
     }
 
     @Override
