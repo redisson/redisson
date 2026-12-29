@@ -1152,7 +1152,7 @@ public class RedissonExecutorService implements RScheduledExecutorService {
 
         RFuture<Boolean> r = commandExecutor.evalWriteNoRetryAsync(tasksName, LongCodec.INSTANCE, RedisCommands.EVAL_BOOLEAN,
             "if redis.call('hexists', KEYS[1], ARGV[2]) == 0 then "
-                     + "if redis.call('set', KEYS[2], 1, 'NX', 'PX', ARGV[1]) ~= nil then "
+                     + "if redis.call('set', KEYS[2], 1, 'NX', 'PX', ARGV[1]) ~= false then "
                         + "return 0; "
                      + "end;"
                 + "end;"
