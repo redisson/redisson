@@ -504,16 +504,35 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
     @Override
     public V putIfAbsent(K key, V value) {
         CachedValue<K, V> entry = create(key, value, timeToLiveInMillis, maxIdleInMillis);
-        makeRoom(key);
-
-        CachedValue<K, V> mapped = map.computeIfAbsent(key, k -> {
-            onValueCreate(entry);
-            return entry;
-        });
+        CachedValue<K, V> mapped = computeEntryIfAbsent(key, k -> entry);
         if (mapped != entry) {
             return mapped.getValue();
         }
         return null;
+    }
+
+    private CachedValue<K, V> computeEntryIfAbsent(K key, Function<K, CachedValue<K, V>> factory) {
+        makeRoom(key);
+        CachedValue<K, V> current = map.get(key);
+        if (current != null && !isValueExpired(current)) {
+            return current;
+        }
+
+        // Recheck under the per-key update in case another thread installed a live entry.
+        return map.compute(key, (k, existing) -> {
+            if (existing != null && !isValueExpired(existing)) {
+                return existing;
+            }
+
+            CachedValue<K, V> entry = factory.apply(k);
+            if (existing != null) {
+                onValueRemove(existing);
+            }
+            if (entry != null) {
+                onValueCreate(entry);
+            }
+            return entry;
+        });
     }
 
     @Override
@@ -566,16 +585,12 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
 
     @Override
     public V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
-        makeRoom(key);
-
-        CachedValue<K, V> v = map.computeIfAbsent(key, k -> {
+        CachedValue<K, V> v = computeEntryIfAbsent(key, k -> {
             V value = mappingFunction.apply(k);
             if (value == null) {
                 return null;
             }
-            CachedValue<K, V> entry = create(key, value, timeToLiveInMillis, maxIdleInMillis);
-            onValueCreate(entry);
-            return entry;
+            return create(key, value, timeToLiveInMillis, maxIdleInMillis);
         });
         if (v != null) {
             return v.getValue();
