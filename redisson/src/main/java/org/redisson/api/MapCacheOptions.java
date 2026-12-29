@@ -34,6 +34,7 @@ import java.time.Duration;
 public class MapCacheOptions<K, V> extends MapOptions<K, V> {
 
     private boolean removeEmptyEvictionTask;
+    private long loaderTimeToLiveInMillis;
 
     public static <K, V> MapCacheOptions<K, V> defaults() {
         return new MapCacheOptions<>();
@@ -86,6 +87,26 @@ public class MapCacheOptions<K, V> extends MapOptions<K, V> {
 
     public boolean isRemoveEmptyEvictionTask() {
         return removeEmptyEvictionTask;
+    }
+
+    /**
+     * Sets the time to live for entries loaded by {@link MapLoader} or {@link MapLoaderAsync}.
+     * Defaults to zero (no expiration).
+     *
+     * @param ttl zero or a duration of at least one millisecond
+     * @return MapCacheOptions instance
+     */
+    public MapCacheOptions<K, V> loaderTimeToLive(Duration ttl) {
+        long millis = ttl.toMillis();
+        if (!ttl.isZero() && millis <= 0) {
+            throw new IllegalArgumentException("ttl must be zero or at least one millisecond");
+        }
+        loaderTimeToLiveInMillis = millis;
+        return this;
+    }
+
+    public long getLoaderTimeToLiveInMillis() {
+        return loaderTimeToLiveInMillis;
     }
 
     /**
