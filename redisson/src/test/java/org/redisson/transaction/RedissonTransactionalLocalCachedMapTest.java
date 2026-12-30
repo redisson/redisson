@@ -23,6 +23,7 @@ import org.redisson.codec.CompositeCodec;
 import org.redisson.codec.SnappyCodecV2;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -574,4 +575,46 @@ public class RedissonTransactionalLocalCachedMapTest extends RedisDockerTest {
         assertThat(m1.get("1")).isEqualTo("2");
         assertThat(m2.get("1")).isEqualTo("2");
     }
+
+    @Test
+    public void testFastReplace() {
+        RLocalCachedMap<String, String> m1 = redisson.getLocalCachedMap(org.redisson.api.options.LocalCachedMapOptions.name("test"));
+        RLocalCachedMap<String, String> m2 = redisson.getLocalCachedMap(org.redisson.api.options.LocalCachedMapOptions.name("test"));
+        m1.put("1", "2");
+        assertThat(m2.get("1")).isEqualTo("2");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RLocalCachedMap<String, String> map = transaction.getLocalCachedMap(m1);
+        assertThat(map.fastReplace("1", "3")).isTrue();
+        assertThat(redisson.getMap("test").get("1")).isEqualTo("2");
+
+        transaction.commit();
+
+        assertThat(m1.get("1")).isEqualTo("3");
+        assertThat(m2.get("1")).isEqualTo("3");
+    }
+
+    @Test
+    public void testFastReplaceDoesNotUseLoader() {
+        RLocalCachedMap<String, String> m = redisson.getLocalCachedMap(
+                org.redisson.api.options.LocalCachedMapOptions.<String, String>name("test").loader(new MapLoader<>() {
+                    @Override
+                    public String load(String key) {
+                        return "loaded";
+                    }
+
+                    @Override
+                    public Iterable<String> loadAllKeys() {
+                        return Arrays.asList("1");
+                    }
+                }));
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RLocalCachedMap<String, String> map = transaction.getLocalCachedMap(m);
+        assertThat(map.fastReplace("1", "2")).isFalse();
+        transaction.commit();
+
+        assertThat(redisson.getMap("test").isExists()).isFalse();
+    }
+
 }

@@ -78,6 +78,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     final List<TransactionalOperation> operations;
     final Map<HashValue, MapEntry> state = new HashMap<>();
     final RMap<K, V> map;
+    // null until the object is deleted in this transaction, then whether it's still deleted
     Boolean deleted;
     boolean hasExpiration;
 
@@ -137,6 +138,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 operations.add(operation);
                 CompletableFuture<Boolean> result = new CompletableFuture<>();
                 result.complete(!deleted);
+                state.replaceAll((k, v) -> MapEntry.NULL);
                 deleted = true;
                 return new CompletableFutureWrapper<>(result);
             }
@@ -387,7 +389,12 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            if (deleted != null) {
+                operations.add(mapOperation);
+                return CompletableFuture.completedFuture(false);
+            }
+
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(mapOperation);
                 if (res != null) {
                     state.put(keyHash, new MapEntry(key, value));
@@ -395,9 +402,14 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                         deleted = false;
                     }
                 }
-                return true;
+                return res != null;
             });
         });
+    }
+
+    protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
+        long threadId = Thread.currentThread().getId();
+        return fastPutIfExistsOperationAsync(key, value, new MapReplaceOperation(map, key, value, transactionId, threadId));
     }
 
     protected RFuture<Boolean> fastPutIfAbsentOperationAsync(K key, V value) {

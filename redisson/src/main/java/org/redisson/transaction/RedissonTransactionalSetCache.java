@@ -140,6 +140,30 @@ public class RedissonTransactionalSetCache<V> extends RedissonSetCache<V> {
     }
     
     @Override
+    public RFuture<Integer> addAllCountedAsync(Collection<? extends V> c) {
+        checkState();
+        return transactionalSet.addAllCountedAsync(c);
+    }
+
+    @Override
+    public RFuture<Integer> removeAllCountedAsync(Collection<? extends V> c) {
+        checkState();
+        return transactionalSet.removeAllCountedAsync(c);
+    }
+
+    @Override
+    public RFuture<Boolean> tryAddAsync(V... values) {
+        checkState();
+        return transactionalSet.tryAddAsync(values);
+    }
+
+    @Override
+    public RFuture<Boolean> tryAddAsync(long ttl, TimeUnit unit, V... values) {
+        checkState();
+        return transactionalSet.tryAddAsync(ttl, unit, values);
+    }
+
+    @Override
     public RFuture<Boolean> retainAllAsync(Collection<?> c) {
         checkState();
         return transactionalSet.retainAllAsync(c);

@@ -34,7 +34,8 @@ public class RedissonTransactionalLock extends RedissonLock {
     
     @Override
     protected String getLockName(long threadId) {
-        return super.getLockName(threadId) + ":" + transactionId;
+        // calls of an async or reactive transaction can run on different threads
+        return getServiceManager().getId() + ":" + transactionId;
     }
     
 }

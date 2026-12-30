@@ -156,6 +156,12 @@ public class RedissonTransactionalMap<K, V> extends RedissonMap<K, V> {
     }
 
     @Override
+    protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
+        checkState();
+        return transactionalMap.fastReplaceOperationAsync(key, value);
+    }
+
+    @Override
     protected RFuture<Boolean> fastPutIfAbsentOperationAsync(K key, V value) {
         checkState();
         return transactionalMap.fastPutIfAbsentOperationAsync(key, value);
