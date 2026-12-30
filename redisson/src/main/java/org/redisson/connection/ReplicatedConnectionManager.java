@@ -185,7 +185,7 @@ public class ReplicatedConnectionManager extends MasterSlaveConnectionManager {
                 .collect(Collectors.toSet());
 
         for (RedisClient slave : failedSlaves) {
-            if (config.isSlaveNotUsed() || entry.slaveDown(slave.getAddr())) {
+            if (config.isSlaveNotUsed() || entry.slaveDown(slave)) {
                 log.info("slave: {} is down", slave);
                 disconnectNode(new RedisURI(slave.getConfig().getAddress().getScheme(),
                                             slave.getAddr().getAddress().getHostAddress(),
