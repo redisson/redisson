@@ -871,21 +871,36 @@ public class PublishSubscribeService {
                     if (codec != null) {
                         Queue<RedisPubSubListener<?>> listeners = pubSubEntry.getListeners(entry.getKey().getChannelName());
                         unsubscribe(entry.getKey().getChannelName(), pubSubEntry, PubSubType.UNSUBSCRIBE);
-                        subscribe(codec, ChannelName.newList(entry.getKey().getChannelName()), listeners.toArray(new RedisPubSubListener[0]));
+                        subscribe(codec, ChannelName.newList(entry.getKey().getChannelName()), listeners.toArray(new RedisPubSubListener[0]))
+                                .whenComplete((r, e) -> {
+                                    if (e != null) {
+                                        log.error("Failed to reattach subscription for channel: {}", entry.getKey().getChannelName(), e);
+                                    }
+                                });
                     }
 
                     Codec scodec = pubSubEntry.getConnection().getShardedChannels().get(entry.getKey().getChannelName());
                     if (scodec != null) {
                         Queue<RedisPubSubListener<?>> listeners = pubSubEntry.getListeners(entry.getKey().getChannelName());
                         unsubscribe(entry.getKey().getChannelName(), pubSubEntry, PubSubType.SUNSUBSCRIBE);
-                        ssubscribe(scodec, ChannelName.newList(entry.getKey().getChannelName()), listeners.toArray(new RedisPubSubListener[0]));
+                        ssubscribe(scodec, ChannelName.newList(entry.getKey().getChannelName()), listeners.toArray(new RedisPubSubListener[0]))
+                                .whenComplete((r, e) -> {
+                                    if (e != null) {
+                                        log.error("Failed to reattach sharded subscription for channel: {}", entry.getKey().getChannelName(), e);
+                                    }
+                                });
                     }
 
                     Codec patternCodec = pubSubEntry.getConnection().getPatternChannels().get(entry.getKey().getChannelName());
                     if (patternCodec != null) {
                         Queue<RedisPubSubListener<?>> listeners = pubSubEntry.getListeners(entry.getKey().getChannelName());
                         unsubscribe(entry.getKey().getChannelName(), pubSubEntry, PubSubType.PUNSUBSCRIBE);
-                        psubscribe(entry.getKey().getChannelName(), patternCodec, listeners.toArray(new RedisPubSubListener[0]));
+                        psubscribe(entry.getKey().getChannelName(), patternCodec, listeners.toArray(new RedisPubSubListener[0]))
+                                .whenComplete((r, e) -> {
+                                    if (e != null) {
+                                        log.error("Failed to reattach pattern subscription for channel: {}", entry.getKey().getChannelName(), e);
+                                    }
+                                });
                     }
                 });
     }

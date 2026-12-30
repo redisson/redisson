@@ -219,12 +219,20 @@ public class PubSubConnectionEntry {
         });
 
         ChannelFuture future;
-        if (PubSubType.SUBSCRIBE == type) {
-            future = conn.subscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
-        } else if (PubSubType.SSUBSCRIBE == type) {
-            future = conn.ssubscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
-        } else {
-            future = conn.psubscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
+        try {
+            if (PubSubType.SUBSCRIBE == type) {
+                future = conn.subscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
+            } else if (PubSubType.SSUBSCRIBE == type) {
+                future = conn.ssubscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
+            } else {
+                future = conn.psubscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
+            }
+        } catch (RuntimeException e) {
+            // The command was never sent, so no status reply will complete
+            // subscribeFuture. Complete it here to release the channel lock
+            // and fail the caller instead of leaking the semaphore.
+            subscribeFuture.completeExceptionally(e);
+            return;
         }
         future.addListener((ChannelFutureListener) future1 -> {
             if (!future1.isSuccess()) {
