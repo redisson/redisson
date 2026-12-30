@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -180,9 +181,25 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
             }
 
             if (r.isEmpty()) {
+                // Use a finite timeout instead of blocking forever: if the
+                // connection drops after Redis marked an entry as delivered
+                // but before the reply arrived, ConnectionWatchdog resends
+                // this XREADGROUP and the entry stays pending. Returning
+                // periodically lets poll() check pending entries again, so
+                // such a message is redelivered instead of being skipped
+                // until a newer message arrives.
                 readFuture = stream.readGroupAsync(id, "consumer",
-                                        StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(0)));
-                return readFuture;
+                                        StreamReadGroupArgs.neverDelivered().timeout(Duration.ofSeconds(5)));
+                // A newer entry can arrive while an older one is still
+                // pending (its XREADGROUP reply was lost on disconnect).
+                // Re-check pending entries and deliver them together with
+                // the new ones, before the cleanup below can trim the
+                // pending entry based on the group's last-delivered id.
+                // Entries already deleted from the stream are skipped by
+                // pendingRange, so stale pending ids cannot block polling.
+                return readFuture.thenCompose(newEntries ->
+                        stream.pendingRangeAsync(id, StreamMessageId.MIN, StreamMessageId.MAX, 100)
+                                .thenApply(pending -> mergePendingAndNew(pending, newEntries)));
             }
             return CompletableFuture.completedFuture(r);
         });
@@ -299,6 +316,21 @@ public final class RedissonReliableTopic extends RedissonExpirable implements RR
             });
 
         });
+    }
+
+    // Pending entries first (oldest), then the newly read ones; an entry
+    // present in both keeps its position from the new-entries map.
+    private static Map<StreamMessageId, Map<String, Object>> mergePendingAndNew(
+            Map<StreamMessageId, Map<String, Object>> pending,
+            Map<StreamMessageId, Map<String, Object>> newEntries) {
+        Map<StreamMessageId, Map<String, Object>> merged = new LinkedHashMap<>();
+        pending.forEach((entryId, value) -> {
+            if (!newEntries.containsKey(entryId)) {
+                merged.put(entryId, value);
+            }
+        });
+        merged.putAll(newEntries);
+        return merged;
     }
 
     private void ack(String id, StreamMessageId entryId, long subscriptionEpoch) {
