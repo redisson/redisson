@@ -17,6 +17,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -1917,6 +1918,15 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
         private String value;
         private String code;
         private Object content;
+        private HashMap<String, Integer> counts;
+        private ArrayList<String> labels;
+        private RMap<String, Integer> sharedCounts;
+
+        @RObjectField(codec = JsonJacksonCodec.class)
+        private Map<String, Integer> encodedCounts;
+
+        @RCascade(RCascadeType.ALL)
+        private List<Order> orders;
 
         @RId(generator = UUIDGenerator.class)
         private Serializable id;
@@ -1926,6 +1936,34 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
         
         public TestClassNoTransformation(Serializable id) {
             this.id = id;
+        }
+
+        public ArrayList<String> getLabels() {
+            return labels;
+        }
+
+        public void setLabels(ArrayList<String> labels) {
+            this.labels = labels;
+        }
+
+        public HashMap<String, Integer> getCounts() {
+            return counts;
+        }
+
+        public void setCounts(HashMap<String, Integer> counts) {
+            this.counts = counts;
+        }
+
+        public RMap<String, Integer> getSharedCounts() {
+            return sharedCounts;
+        }
+
+        public Map<String, Integer> getEncodedCounts() {
+            return encodedCounts;
+        }
+
+        public List<Order> getOrders() {
+            return orders;
         }
 
         public Serializable getId() {
@@ -1978,6 +2016,374 @@ public class RedissonLiveObjectServiceTest extends RedisDockerTest {
             return hash;
         }
 
+    }
+
+    @REntity(fieldTransformation = REntity.TransformationMode.IMPLEMENTATION_BASED)
+    public static class CollectionEntity {
+        @RId
+        private String id;
+        private Map<String, Integer> counts;
+        private List<Order> orders;
+        private List<String> names;
+        private Set<String> roles;
+        private HashMap<String, Integer> totals;
+        private ArrayList<Order> linkedOrders;
+
+        @RIndex
+        private List<String> tags;
+
+        public String getId() {
+            return id;
+        }
+
+        public Map<String, Integer> getCounts() {
+            return counts;
+        }
+
+        public void setCounts(Map<String, Integer> counts) {
+            this.counts = counts;
+        }
+
+        public List<Order> getOrders() {
+            return orders;
+        }
+
+        public void setOrders(List<Order> orders) {
+            this.orders = orders;
+        }
+
+        public Map<String, Integer> getTotals() {
+            return totals;
+        }
+
+        public List<Order> getLinkedOrders() {
+            return linkedOrders;
+        }
+
+        public List<String> getNames() {
+            return names;
+        }
+
+        public void setNames(List<String> names) {
+            this.names = names;
+        }
+
+        public Set<String> getRoles() {
+            return roles;
+        }
+
+        public void setRoles(Set<String> roles) {
+            this.roles = roles;
+        }
+
+        public List<String> getTags() {
+            return tags;
+        }
+
+        public void setTags(List<String> tags) {
+            this.tags = tags;
+        }
+    }
+
+    @Test
+    public void testImplementationBasedGetterType() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "getter";
+        Order order = service.persist(new Order());
+        entity.totals = new HashMap<>(Map.of("a", 1));
+        entity.linkedOrders = new ArrayList<>(List.of(order));
+        CollectionEntity attached = service.persist(entity);
+        attached.getTotals().put("b", 2);
+        assertThat(service.get(CollectionEntity.class, entity.id).getTotals()).containsEntry("b", 2);
+        assertThat(attached.getLinkedOrders().get(0).getId()).isEqualTo(order.getId());
+
+        entity.totals.clear();
+        entity.linkedOrders.clear();
+        service.merge(entity);
+        assertThat(attached.getTotals()).isInstanceOf(RMap.class).isEmpty();
+        assertThat(attached.getLinkedOrders()).isInstanceOf(RList.class).isEmpty();
+
+        CollectionEntity empty = new CollectionEntity();
+        empty.id = "lazy";
+        assertThat(service.persist(empty).getTotals()).isInstanceOf(RMap.class).isEmpty();
+    }
+
+    @Test
+    public void testImplementationBasedSetter() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "setter";
+        CollectionEntity attached = service.persist(entity);
+        Order order = service.persist(new Order());
+        attached.setOrders(new ArrayList<>(List.of(order)));
+        attached.setCounts(new HashMap<>(Map.of("a", 1)));
+        assertCollectionLinks(service, attached, order);
+
+        // LinkedList is also a Deque, but getOrders() can only return a List.
+        attached.setOrders(new LinkedList<>(List.of(order)));
+        assertThat(attached.getOrders()).isInstanceOf(RList.class).hasSize(1);
+    }
+
+    @Test
+    public void testImplementationBasedBatch() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity first = new CollectionEntity();
+        first.id = "first";
+        CollectionEntity second = new CollectionEntity();
+        second.id = "second";
+        Order order = service.persist(new Order());
+        first.orders = new ArrayList<>(List.of(order));
+        first.counts = new HashMap<>(Map.of("a", 1));
+        assertCollectionLinks(service, service.persist(first, second).get(0), order);
+
+        Order replacement = service.persist(new Order());
+        first.orders = new ArrayList<>(List.of(replacement));
+        assertCollectionLinks(service, service.merge(first, second).get(0), replacement);
+    }
+
+    private void assertCollectionLinks(RLiveObjectService service, CollectionEntity attached, Order order) {
+        assertThat(attached.getOrders()).hasSize(1);
+        assertThat(attached.getOrders().get(0)).isInstanceOf(RLiveObject.class);
+        assertThat(attached.getOrders().get(0).getId()).isEqualTo(order.getId());
+        assertThat(attached.getCounts()).isInstanceOf(HashMap.class).containsExactlyEntriesOf(Map.of("a", 1));
+        attached.getCounts().put("b", 2);
+        assertThat(service.get(CollectionEntity.class, attached.getId()).getCounts()).containsOnlyKeys("a");
+    }
+
+    @Test
+    public void testImplementationBasedPlainSetterAndBatch() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity first = new CollectionEntity();
+        first.id = "plain";
+        first.names = new ArrayList<>(List.of("one"));
+        first.roles = new HashSet<>(Set.of("reader"));
+        CollectionEntity second = new CollectionEntity();
+        second.id = "other";
+        CollectionEntity attached = service.persist(first, second).get(0);
+        assertThat(attached.getNames()).isInstanceOf(ArrayList.class).containsExactly("one");
+        assertThat(attached.getRoles()).isInstanceOf(HashSet.class).containsExactly("reader");
+
+        attached.setNames(new ArrayList<>(List.of("two")));
+        attached.setRoles(new HashSet<>(Set.of("writer")));
+        attached.getNames().clear();
+        attached.getRoles().clear();
+        assertThat(attached.getNames()).containsExactly("two");
+        assertThat(attached.getRoles()).containsExactly("writer");
+
+        service.merge(first, second);
+        assertThat(attached.getNames()).isInstanceOf(ArrayList.class).containsExactly("one");
+        assertThat(attached.getRoles()).isInstanceOf(HashSet.class).containsExactly("reader");
+    }
+
+    @Test
+    public void testImplementationBasedMapReferences() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.persist(new TestClassNoTransformation("references"));
+        Order order = service.persist(new Order());
+        attached.setContent(new HashMap<>(Map.of("order", order)));
+        assertThat(attached.getContent()).isInstanceOf(RMap.class);
+        Map<?, ?> values = (Map<?, ?>) attached.getContent();
+        assertThat(((Order) values.get("order")).getId()).isEqualTo(order.getId());
+
+        attached.setContent(new HashMap<>(Map.of(order, "key")));
+        Map<?, ?> keys = (Map<?, ?>) attached.getContent();
+        assertThat(((Order) keys.keySet().iterator().next()).getId()).isEqualTo(order.getId());
+    }
+
+    @Test
+    public void testImplementationBasedObjectGetter() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        Order first = service.persist(new Order());
+        TestClassNoTransformation entity = new TestClassNoTransformation("object");
+        entity.setContent(new ArrayList<>(List.of(first)));
+        service.persist(entity);
+        TestClassNoTransformation loaded = service.get(TestClassNoTransformation.class, "object");
+        assertThat(loaded.getContent()).isInstanceOf(RList.class);
+        assertThat(((Order) ((List<?>) loaded.getContent()).get(0)).getId()).isEqualTo(first.getId());
+
+        Order replacement = service.persist(new Order());
+        entity.setContent(new HashMap<>(Map.of("order", replacement)));
+        service.merge(entity);
+        assertThat(loaded.getContent()).isInstanceOf(RMap.class);
+        assertThat(((Order) ((Map<?, ?>) loaded.getContent()).get("order")).getId()).isEqualTo(replacement.getId());
+    }
+
+    @REntity(fieldTransformation = REntity.TransformationMode.IMPLEMENTATION_BASED)
+    public static class GenericEntity<T> {
+        @RId
+        private String id;
+        private T data;
+
+        public T getData() {
+            return data;
+        }
+
+        public void setData(T data) {
+            this.data = data;
+        }
+    }
+
+    @Test
+    public void testImplementationBasedGenericGetter() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        GenericEntity<List<Order>> entity = new GenericEntity<>();
+        entity.id = "generic";
+        Order order = service.persist(new Order());
+        entity.setData(new ArrayList<>(List.of(order)));
+        GenericEntity<List<Order>> attached = service.persist(entity);
+        assertThat(attached.getData()).isInstanceOf(RList.class);
+        assertThat(attached.getData().get(0).getId()).isEqualTo(order.getId());
+        entity.setData(new ArrayList<>());
+        service.merge(entity);
+        assertThat(attached.getData()).isInstanceOf(RList.class).isEmpty();
+    }
+
+    @REntity
+    public static class ItemsEntity {
+        @RId
+        private String id;
+        private Collection<String> items;
+
+        public Collection<String> getItems() {
+            return items;
+        }
+
+        public void setItems(Collection<String> items) {
+            this.items = items;
+        }
+    }
+
+    @Test
+    public void testUnsupportedCollectionDoesNotReplaceExistingValue() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        ItemsEntity entity = new ItemsEntity();
+        entity.id = "items";
+        entity.items = new ArrayList<>(List.of("original"));
+        ItemsEntity attached = service.persist(entity);
+        Map<Integer, String> values = new HashMap<>();
+        values.put(1, "new");
+        assertThrows(IllegalArgumentException.class, () -> attached.setItems(values.values()));
+        assertThat(service.get(ItemsEntity.class, entity.id).getItems()).containsExactly("original");
+        entity.items = values.values();
+        // Bean copy invokes the setter reflectively and wraps its exception.
+        assertThatThrownBy(() -> service.merge(entity))
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("Unsupported collection type " + values.values().getClass().getName() + " for field items");
+        assertThat(service.get(ItemsEntity.class, entity.id).getItems()).containsExactly("original");
+        entity.id = "newItems";
+        assertThatThrownBy(() -> service.persist(entity))
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("Unsupported collection type " + values.values().getClass().getName() + " for field items");
+    }
+
+    @Test
+    public void testImplementationBasedLiveReferences() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        Order first = service.persist(new Order());
+        Order second = service.persist(new Order());
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "links";
+        entity.orders = new ArrayList<>(List.of(first));
+        service.persist(entity);
+        CollectionEntity loaded = service.get(CollectionEntity.class, entity.id);
+        assertThat(loaded.getOrders().get(0)).isInstanceOf(RLiveObject.class);
+        assertThat(loaded.getOrders().get(0).getId()).isEqualTo(first.getId());
+
+        entity.orders = new ArrayList<>(List.of(second));
+        service.merge(entity);
+        assertThat(loaded.getOrders()).hasSize(1);
+        assertThat(loaded.getOrders().get(0).getId()).isEqualTo(second.getId());
+    }
+
+    @Test
+    public void testImplementationBasedCollectionIndex() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "indexed";
+        entity.tags = new ArrayList<>(List.of("old"));
+        CollectionEntity attached = service.persist(entity);
+        attached.getTags().add("new");
+        assertThat(service.get(CollectionEntity.class, entity.id).getTags()).containsExactly("old", "new");
+        assertThat(service.find(CollectionEntity.class, Conditions.eq("tags", "new"))).hasSize(1);
+        attached.setTags(new ArrayList<>(List.of("other")));
+        attached.getTags().add("updated");
+        assertThat(service.get(CollectionEntity.class, entity.id).getTags()).containsExactly("other", "updated");
+        assertThat(service.find(CollectionEntity.class, Conditions.eq("tags", "updated"))).hasSize(1);
+        assertThat(service.find(CollectionEntity.class, Conditions.eq("tags", "new"))).isEmpty();
+    }
+
+    @Test
+    public void testImplementationBasedWriteThrough() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        CollectionEntity entity = new CollectionEntity();
+        entity.id = "existing";
+        CollectionEntity attached = service.persist(entity);
+        assertThat(attached.getCounts()).isInstanceOf(RMap.class).isEmpty();
+        attached.getCounts().put("a", 1);
+        assertThat(service.get(CollectionEntity.class, entity.id).getCounts()).containsEntry("a", 1);
+        entity.counts = new HashMap<>(Map.of("b", 2));
+        service.merge(entity);
+        attached.getCounts().put("c", 3);
+        assertThat(service.get(CollectionEntity.class, entity.id).getCounts()).containsExactlyInAnyOrderEntriesOf(Map.of("b", 2, "c", 3));
+    }
+
+    @Test
+    public void testImplementationBasedImmutableLists() {
+        for (org.redisson.client.codec.Codec codec : List.of(JsonJacksonCodec.INSTANCE, org.redisson.codec.JsonJackson3Codec.INSTANCE)) {
+            RedissonClient client = Redisson.create(new org.redisson.config.Config(redisson.getConfig()).setCodec(codec));
+            try {
+                RLiveObjectService service = client.getLiveObjectService();
+                CollectionEntity entity = new CollectionEntity();
+                entity.id = codec.getClass().getSimpleName();
+                entity.names = List.of("a");
+                service.persist(entity);
+                assertThat(service.get(CollectionEntity.class, entity.id).getNames()).containsExactly("a");
+                entity.names = java.util.stream.Stream.of("b").toList();
+                service.merge(entity);
+                assertThat(service.get(CollectionEntity.class, entity.id).getNames()).containsExactly("b");
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void testNoTransformationOnAttach() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.attach(new TestClassNoTransformation("empty"));
+
+        assertThat(attached.getCounts()).isNull();
+        assertThat(service.get(TestClassNoTransformation.class, "empty")).isNull();
+    }
+
+    @Test
+    public void testNoTransformationPreservesExplicitRedissonFields() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation attached = service.attach(new TestClassNoTransformation("explicit"));
+
+        assertThat(attached.getSharedCounts()).isNotNull();
+        assertThat(attached.getEncodedCounts()).isInstanceOf(RMap.class);
+        assertThat(attached.getOrders()).isInstanceOf(RList.class);
+    }
+
+    @Test
+    public void testNoTransformationOnPersistAndMerge() {
+        RLiveObjectService service = redisson.getLiveObjectService();
+        TestClassNoTransformation entity = new TestClassNoTransformation("counts");
+        entity.setCounts(new HashMap<>());
+        entity.getCounts().put("first", 1);
+        service.persist(entity);
+
+        TestClassNoTransformation loaded = service.get(TestClassNoTransformation.class, "counts");
+        assertThat(loaded.getCounts()).isInstanceOf(HashMap.class).isEqualTo(entity.getCounts());
+
+        entity.getCounts().put("second", 2);
+        entity.setLabels(new ArrayList<>(Arrays.asList("a", "b")));
+        service.merge(entity);
+        loaded = service.get(TestClassNoTransformation.class, "counts");
+        assertThat(loaded.getCounts()).isInstanceOf(HashMap.class).isEqualTo(entity.getCounts());
+        assertThat(loaded.getLabels()).isInstanceOf(ArrayList.class).isEqualTo(entity.getLabels());
     }
 
     @Test

@@ -23,7 +23,6 @@ import org.redisson.RedissonScoredSortedSet;
 import org.redisson.RedissonSetMultimap;
 import org.redisson.api.*;
 import org.redisson.api.annotation.REntity;
-import org.redisson.api.annotation.REntity.TransformationMode;
 import org.redisson.api.annotation.RIndex;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.protocol.RedisCommands;
@@ -102,7 +101,7 @@ public class AccessorInterceptor {
 
             Object result = liveMap.get(fieldName);
             if (result == null) {
-                RObject ar = commandExecutor.getObjectBuilder().createObject(((RLiveObject) me).getLiveObjectId(), me.getClass().getSuperclass(), fieldType, fieldName);
+                RObject ar = commandExecutor.getObjectBuilder().createObjectIfNeeded(id, entityClass, fieldType, fieldName);
                 if (ar != null) {
                     commandExecutor.getObjectBuilder().store(ar, fieldName, liveMap);
                     if (isCollectionIndex && ar instanceof Collection) {
@@ -121,7 +120,7 @@ public class AccessorInterceptor {
             if (result instanceof RedissonReference) {
                 return commandExecutor.getObjectBuilder().fromReference((RedissonReference) result, RedissonObjectBuilder.ReferenceType.DEFAULT);
             }
-            if (isCollectionIndex && result instanceof Collection) {
+            if (isCollectionIndex && result instanceof RObject && result instanceof Collection) {
                 return wrapForIndexUpdates((Collection<?>) result, field, (RLiveObject) me);
             }
             return result;
@@ -151,14 +150,9 @@ public class AccessorInterceptor {
                 return me;
             }
 
-            if (!(arg instanceof RObject)
-                    && (arg instanceof Collection || arg instanceof Map)
-                    && TransformationMode.ANNOTATION_BASED
-                    .equals(ClassUtils.getAnnotation(me.getClass().getSuperclass(),
-                            REntity.class).fieldTransformation())) {
-                Object originalArg = arg;
-                RObject rObject = commandExecutor.getObjectBuilder().createObject(((RLiveObject) me).getLiveObjectId(), me.getClass().getSuperclass(), arg.getClass(), fieldName);
-                if (arg != null) {
+            if (!(arg instanceof RObject) && (arg instanceof Collection || arg instanceof Map)) {
+                RObject rObject = commandExecutor.getObjectBuilder().createObjectForSetter(id, entityClass, field, arg);
+                if (rObject != null) {
                     if (rObject instanceof Collection) {
                         Collection<?> c = (Collection<?>) rObject;
                         c.clear();
@@ -168,15 +162,11 @@ public class AccessorInterceptor {
                         m.clear();
                         m.putAll((Map) arg);
                     }
-                }
-                if (rObject != null) {
-                    arg = rObject;
-                }
-                if (isCollectionIndex) {
-                    removeIndex(liveMap, me, field);
-                    if (originalArg != null) {
-                        storeIndex(field, me, originalArg);
+                    if (isCollectionIndex) {
+                        removeIndex(liveMap, me, field);
+                        storeIndex(field, me, arg);
                     }
+                    arg = rObject;
                 }
             }
 
