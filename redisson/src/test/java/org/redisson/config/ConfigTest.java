@@ -28,6 +28,17 @@ public class ConfigTest {
     }
 
     @Test
+    public void testClusterConfigCopyKeepsPatternSubscriptionMode() {
+        ClusterServersConfig config = new ClusterServersConfig();
+        assertThat(config.getPatternSubscriptionMode()).isEqualTo(PatternSubscriptionMode.AUTO);
+
+        config.setPatternSubscriptionMode(PatternSubscriptionMode.OFF);
+        ClusterServersConfig copy = new ClusterServersConfig(config);
+
+        assertThat(copy.getPatternSubscriptionMode()).isEqualTo(PatternSubscriptionMode.OFF);
+    }
+
+    @Test
     public void testCopyConstructorKeepsTcpDefaults() {
         Config copy = new Config(new Config());
 

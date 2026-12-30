@@ -45,6 +45,8 @@ public class ClusterServersConfig extends BaseMasterSlaveServersConfig<ClusterSe
 
     private ShardedSubscriptionMode shardedSubscriptionMode = ShardedSubscriptionMode.AUTO;
 
+    private PatternSubscriptionMode patternSubscriptionMode = PatternSubscriptionMode.AUTO;
+
     private int database = 0;
 
     public ClusterServersConfig() {
@@ -58,6 +60,7 @@ public class ClusterServersConfig extends BaseMasterSlaveServersConfig<ClusterSe
         setCheckSlotsCoverage(config.isCheckSlotsCoverage());
         setCheckMasterLinkStatus(config.isCheckMasterLinkStatus());
         setShardedSubscriptionMode(config.getShardedSubscriptionMode());
+        setPatternSubscriptionMode(config.getPatternSubscriptionMode());
         setDatabase(config.getDatabase());
     }
 
@@ -175,6 +178,30 @@ public class ClusterServersConfig extends BaseMasterSlaveServersConfig<ClusterSe
      */
     public ClusterServersConfig setShardedSubscriptionMode(ShardedSubscriptionMode shardedSubscriptionMode) {
         this.shardedSubscriptionMode = shardedSubscriptionMode;
+        return this;
+    }
+
+    public PatternSubscriptionMode getPatternSubscriptionMode() {
+        return patternSubscriptionMode;
+    }
+
+    /**
+     * Defines whether to use the pattern subscription feature.
+     * <p>
+     * In {@code AUTO} mode Redisson detects pattern subscription support
+     * with the {@code PUBSUB NUMPAT} command during cluster connection
+     * initialization. Servers which don't support pattern Pub/Sub,
+     * such as AWS ElastiCache Serverless, reject this command.
+     * Set {@code OFF} to disable pattern subscription without sending
+     * the detection command, or {@code ON} to enable it without detection.
+     * <p>
+     * Default is <code>AUTO</code>
+     *
+     * @param patternSubscriptionMode param
+     * @return config
+     */
+    public ClusterServersConfig setPatternSubscriptionMode(PatternSubscriptionMode patternSubscriptionMode) {
+        this.patternSubscriptionMode = patternSubscriptionMode;
         return this;
     }
 
