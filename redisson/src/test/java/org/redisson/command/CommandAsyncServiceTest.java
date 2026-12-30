@@ -181,6 +181,77 @@ public class CommandAsyncServiceTest extends RedisDockerTest {
     }
 
     @Test
+    public void testEvalShaFallbackAfterScriptFlush() throws Exception {
+        try (GenericContainer<?> node = createContainer()) {
+            node.start();
+
+            Config config = createConfig(node);
+            RedissonClient client = Redisson.create(config);
+            try {
+                RBucket<String> bucket = client.getBucket("value", StringCodec.INSTANCE);
+                RScript script = client.getScript(StringCodec.INSTANCE);
+
+                bucket.set("a");
+                assertThat(bucket.getAndDelete()).isEqualTo("a");
+
+                // Remove the script from Redis and Redisson's local cache.
+                script.scriptFlush();
+
+                bucket.set("b");
+
+                RedisNode redisNode = client.getRedisNodes(RedisNodes.SINGLE).getInstance();
+                Map<String, String> before = redisNode.info(RedisNode.InfoSection.COMMANDSTATS);
+
+                assertThat(bucket.getAndDelete()).isEqualTo("b");
+
+                Map<String, String> after = redisNode.info(RedisNode.InfoSection.COMMANDSTATS);
+
+                assertThat(calls(after, "evalsha") - calls(before, "evalsha")).isEqualTo(2);
+                assertThat(calls(after, "script|load") - calls(before, "script|load")).isEqualTo(1);
+                assertThat(calls(after, "eval") - calls(before, "eval")).isZero();
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void testEvalFallbackAfterScriptFlush() throws Exception {
+        try (GenericContainer<?> node = createContainer()) {
+            node.start();
+
+            Config config = createConfig(node);
+            config.setUseEvalOnNoScript(true);
+
+            RedissonClient client = Redisson.create(config);
+            try {
+                RBucket<String> bucket = client.getBucket("value", StringCodec.INSTANCE);
+                RScript script = client.getScript(StringCodec.INSTANCE);
+
+                bucket.set("a");
+                assertThat(bucket.getAndDelete()).isEqualTo("a");
+
+                script.scriptFlush();
+
+                bucket.set("b");
+
+                RedisNode redisNode = client.getRedisNodes(RedisNodes.SINGLE).getInstance();
+                Map<String, String> before = redisNode.info(RedisNode.InfoSection.COMMANDSTATS);
+
+                assertThat(bucket.getAndDelete()).isEqualTo("b");
+
+                Map<String, String> after = redisNode.info(RedisNode.InfoSection.COMMANDSTATS);
+
+                assertThat(calls(after, "evalsha") - calls(before, "evalsha")).isEqualTo(1);
+                assertThat(calls(after, "script|load") - calls(before, "script|load")).isZero();
+                assertThat(calls(after, "eval") - calls(before, "eval")).isEqualTo(1);
+            } finally {
+                client.shutdown();
+            }
+        }
+    }
+
+    @Test
     public void testScriptEvalShaIsSentAsEvalShaRO() {
         RedisNode node = redisson.getRedisNodes(RedisNodes.SINGLE).getInstance();
         RScript script = redisson.getScript(StringCodec.INSTANCE);

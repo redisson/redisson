@@ -616,6 +616,23 @@ public class CommandAsyncService implements CommandAsyncExecutor {
                         RFuture<R> future = evalAsync(nodeSource, readOnlyMode, codec, evalCommandType, mappedScript, keysCopy, noRetry, paramsCopy);
                         transfer(future.toCompletableFuture(), mainPromise);
                     } else if (e.getMessage() != null && e.getMessage().startsWith("NOSCRIPT")) {
+                        if (!readOnlyMode && getServiceManager().getCfg().isUseEvalOnNoScript()) {
+                            List<Object> newargs = new ArrayList<Object>(2 + keysCopy.size() + paramsCopy.length);
+                            newargs.add(mappedScript);
+                            newargs.add(keysCopy.size());
+                            newargs.addAll(keysCopy);
+                            newargs.addAll(Arrays.asList(paramsCopy));
+
+                            NodeSource ns = nodeSource;
+                            if (ns.getRedisClient() == null) {
+                                ns = new NodeSource(nodeSource, executor.getRedisClient());
+                            }
+
+                            RFuture<R> future = asyncNoScript(readOnlyMode, ns, codec, evalCommandType,
+                                    newargs.toArray(), false, noRetry);
+                            transfer(future.toCompletableFuture(), mainPromise);
+                            return;
+                        }
                         RFuture<String> loadFuture = loadScript(executor.getRedisClient(), mappedScript);
                         loadFuture.whenComplete((r, ex) -> {
                             if (ex != null) {
