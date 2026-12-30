@@ -430,7 +430,7 @@ public class RedissonScoredSortedSet<V> extends RedissonExpirable implements RSc
 
     @Override
     public List<V> pollLastFromAny(int count, String... queueNames) {
-        return get(pollFirstFromAnyAsync(count, queueNames));
+        return get(pollLastFromAnyAsync(count, queueNames));
     }
 
     @Override
