@@ -1097,6 +1097,30 @@ public class RedissonListTest extends RedisDockerTest {
     }
     
     @Test
+    public void testSubListRemovalsKeepElementsOutsideOfRange() {
+        RList<String> list = redisson.getList("list");
+
+        list.addAll(List.of("a", "b", "a", "c"));
+        assertThat(list.subList(2, 4).remove((Object) "a")).isTrue();
+        assertThat(list).containsExactly("a", "b", "c");
+
+        list.delete();
+        list.addAll(List.of("a", "b", "a", "c"));
+        assertThat(list.subList(0, 2).removeAll(List.of("a"))).isTrue();
+        assertThat(list).containsExactly("b", "a", "c");
+
+        list.delete();
+        list.addAll(List.of("x", "a", "x", "b"));
+        assertThat(list.subList(1, 3).retainAll(List.of("a"))).isTrue();
+        assertThat(list).containsExactly("x", "a", "b");
+
+        list.delete();
+        list.addAll(List.of("a", "a", "b", "a", "a"));
+        assertThat(list.subList(1, 4).remove("a", -1)).isTrue();
+        assertThat(list).containsExactly("a", "a", "b", "a");
+    }
+
+    @Test
     public void testEmptySubListRemovalsLeaveParentUntouched() {
         assertEmptySubListRemoval(subList -> subList.remove((Object) 1));
     }

@@ -92,7 +92,7 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
         if (isEmptyRange()) {
             return new CompletableFutureWrapper<>(false);
         }
-        return super.removeAsync(o, count);
+        return removeAllAsync(Collections.singleton(o), count);
     }
 
     @Override
@@ -184,21 +184,34 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
         encode(params, c);
 
         return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
-                "local v = 0; " +
-                "local fromIndex = table.remove(ARGV, 1);" +
+                "local fromIndex = tonumber(table.remove(ARGV, 1));" +
                 "local toIndex = table.remove(ARGV, 1);" +
-                "local count = table.remove(ARGV, 1);" +
+                "local count = tonumber(table.remove(ARGV, 1));" +
                 "local items = redis.call('lrange', KEYS[1], fromIndex, toIndex); " +
+                "local first, last, step = 1, #items, 1; " +
+                "if count < 0 then " +
+                    "first, last, step = #items, 1, -1; " +
+                "end; " +
 
-                "for i=1, #items do " +
+                // LREM would remove matching elements outside of this sublist too
+                "local v = 0; " +
+                "for i = first, last, step do " +
+                    "if count ~= 0 and v == math.abs(count) then " +
+                        "break; " +
+                    "end; " +
                     "for j = 1, #ARGV, 1 do " +
                         "if items[i] == ARGV[j] then " +
-                            "redis.call('lrem', KEYS[1], count, ARGV[j]); " +
-                            "v = 1; " +
+                            "redis.call('lset', KEYS[1], fromIndex + i - 1, 'DELETED_BY_REDISSON'); " +
+                            "v = v + 1; " +
+                            "break; " +
                         "end; " +
                     "end; " +
                 "end; " +
-                "return v; ",
+                "if v == 0 then " +
+                    "return 0; " +
+                "end; " +
+                "redis.call('lrem', KEYS[1], 0, 'DELETED_BY_REDISSON'); " +
+                "return 1; ",
                 Collections.<Object>singletonList(getRawName()), params.toArray());
     }
 
@@ -215,24 +228,24 @@ public class RedissonSubList<V> extends RedissonList<V> implements RList<V> {
 
         return commandExecutor.evalWriteAsync(getRawName(), codec, RedisCommands.EVAL_BOOLEAN,
                 "local changed = 0 " +
-                "local fromIndex = table.remove(ARGV, 1);" +
+                "local fromIndex = tonumber(table.remove(ARGV, 1));" +
                 "local toIndex = table.remove(ARGV, 1);" +
                 "local items = redis.call('lrange', KEYS[1], fromIndex, toIndex) "
-                   + "local i = 1 "
-                   + "while i <= #items do "
-                        + "local element = items[i] "
+                   + "for i = 1, #items do "
                         + "local isInAgrs = false "
                         + "for j = 1, #ARGV, 1 do "
-                            + "if ARGV[j] == element then "
+                            + "if ARGV[j] == items[i] then "
                                 + "isInAgrs = true "
                                 + "break "
                             + "end "
                         + "end "
                         + "if isInAgrs == false then "
-                            + "redis.call('LREM', KEYS[1], 0, element) "
+                            + "redis.call('lset', KEYS[1], fromIndex + i - 1, 'DELETED_BY_REDISSON') "
                             + "changed = 1 "
                         + "end "
-                        + "i = i + 1 "
+                   + "end "
+                   + "if changed == 1 then "
+                        + "redis.call('lrem', KEYS[1], 0, 'DELETED_BY_REDISSON') "
                    + "end "
                    + "return changed ",
                 Collections.<Object>singletonList(getRawName()), params.toArray());
