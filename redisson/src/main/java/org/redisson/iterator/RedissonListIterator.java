@@ -28,12 +28,11 @@ public abstract class RedissonListIterator<V> implements ListIterator<V> {
 
     private V prevCurrentValue;
     private V nextCurrentValue;
-    private V currentValueHasRead;
-    private int currentIndex;
-    private boolean hasBeenModified = true;
+    private int cursor;
+    private int lastReturnedIndex = -1;
 
     public RedissonListIterator(int startIndex) {
-        currentIndex = startIndex - 1;
+        cursor = startIndex;
     }
 
     public abstract V getValue(int index);
@@ -46,87 +45,85 @@ public abstract class RedissonListIterator<V> implements ListIterator<V> {
 
     @Override
     public boolean hasNext() {
-        V val = getValue(currentIndex + 1);
-        if (val != null) {
-            nextCurrentValue = val;
-        }
-        return val != null;
+        nextCurrentValue = getValue(cursor);
+        return nextCurrentValue != null;
     }
 
     @Override
     public V next() {
         if (nextCurrentValue == null && !hasNext()) {
-            throw new NoSuchElementException("No such element at index " + currentIndex);
+            throw new NoSuchElementException("No such element at index " + cursor);
         }
-        currentIndex++;
-        currentValueHasRead = nextCurrentValue;
+        V value = nextCurrentValue;
+        lastReturnedIndex = cursor++;
+        clearPrefetch();
+        return value;
+    }
+
+    private void clearPrefetch() {
+        prevCurrentValue = null;
         nextCurrentValue = null;
-        hasBeenModified = false;
-        return currentValueHasRead;
     }
 
     @Override
     public void remove() {
-        if (currentValueHasRead == null) {
-            throw new IllegalStateException("Neither next nor previous have been called");
+        if (lastReturnedIndex == -1) {
+            throw new IllegalStateException();
         }
-        if (hasBeenModified) {
-            throw new IllegalStateException("Element been already deleted");
+        remove(lastReturnedIndex);
+        if (lastReturnedIndex < cursor) {
+            cursor--;
         }
-        remove(currentIndex);
-        currentIndex--;
-        hasBeenModified = true;
-        currentValueHasRead = null;
+        lastReturnedIndex = -1;
+        clearPrefetch();
     }
 
     @Override
     public boolean hasPrevious() {
-        if (currentIndex < 0) {
+        if (cursor <= 0) {
             return false;
         }
-        V val = getValue(currentIndex);
-        if (val != null) {
-            prevCurrentValue = val;
-        }
-        return val != null;
+        prevCurrentValue = getValue(cursor - 1);
+        return prevCurrentValue != null;
     }
 
     @Override
     public V previous() {
         if (prevCurrentValue == null && !hasPrevious()) {
-            throw new NoSuchElementException("No such element at index " + currentIndex);
+            throw new NoSuchElementException("No such element at index " + (cursor - 1));
         }
-        currentIndex--;
-        hasBeenModified = false;
-        currentValueHasRead = prevCurrentValue;
-        prevCurrentValue = null;
-        return currentValueHasRead;
+        V value = prevCurrentValue;
+        lastReturnedIndex = --cursor;
+        clearPrefetch();
+        return value;
     }
 
     @Override
     public int nextIndex() {
-        return currentIndex + 1;
+        return cursor;
     }
 
     @Override
     public int previousIndex() {
-        return currentIndex;
+        return cursor - 1;
     }
 
     @Override
     public void set(V e) {
-        if (hasBeenModified) {
+        if (lastReturnedIndex == -1) {
             throw new IllegalStateException();
         }
 
-        fastSet(currentIndex, e);
+        fastSet(lastReturnedIndex, e);
+        clearPrefetch();
     }
 
     @Override
     public void add(V e) {
-        add(currentIndex + 1, e);
-        currentIndex++;
-        hasBeenModified = true;
+        add(cursor, e);
+        cursor++;
+        lastReturnedIndex = -1;
+        clearPrefetch();
     }
 
 }
