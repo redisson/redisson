@@ -130,7 +130,7 @@ public class RedissonQueue<V> extends BaseRedissonList<V> implements RQueue<V> {
 
     @Override
     public RFuture<V> pollLastAndOfferFirstToAsync(String queueName) {
-        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.RPOPLPUSH, getRawName(), queueName);
+        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.RPOPLPUSH, getRawName(), mapName(queueName));
     }
 
     @Override

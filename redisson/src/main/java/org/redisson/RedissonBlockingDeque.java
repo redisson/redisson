@@ -347,7 +347,7 @@ public class RedissonBlockingDeque<V> extends RedissonDeque<V> implements RBlock
     public RFuture<V> moveAsync(Duration timeout, DequeMoveArgs args) {
         DequeMoveParams pp = (DequeMoveParams) args;
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BLMOVE, getRawName(),
-                                                pp.getDestName(), pp.getSourceDirection(), pp.getDestDirection(),
+                                                mapName(pp.getDestName()), pp.getSourceDirection(), pp.getDestDirection(),
                                                 toTimeoutSeconds(timeout));
     }
 

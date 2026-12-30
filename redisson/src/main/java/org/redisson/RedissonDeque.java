@@ -167,7 +167,7 @@ public class RedissonDeque<V> extends RedissonQueue<V> implements RDeque<V> {
     public RFuture<V> moveAsync(DequeMoveArgs args) {
         DequeMoveParams pp = (DequeMoveParams) args;
         return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.LMOVE, getRawName(),
-                                                pp.getDestName(), pp.getSourceDirection(), pp.getDestDirection());
+                                                mapName(pp.getDestName()), pp.getSourceDirection(), pp.getDestDirection());
     }
 
     @Override
