@@ -1,7 +1,11 @@
 package org.redisson.transaction;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.RedisDockerTest;
+import org.redisson.api.RFuture;
 import org.redisson.api.RSet;
 import org.redisson.api.RTransaction;
 import org.redisson.api.TransactionOptions;
@@ -10,7 +14,9 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -305,6 +311,73 @@ public class RedissonTransactionalSetTest extends RedisDockerTest {
         transaction.commit();
 
         assertThat(s).containsOnly("1");
+    }
+
+    @Test
+    public void testBulkOperationsAfterDeleteAndAdd() {
+        RSet<String> s = redisson.getSet("test");
+        s.addAll(Arrays.asList("1", "2", "3", "4"));
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RSet<String> set = transaction.getSet("test");
+        assertThat(set.delete()).isTrue();
+        assertThat(set.tryAdd("1")).isTrue();
+        assertThat(set.tryAdd("2")).isTrue();
+        assertThat(set.addAllCounted(Arrays.asList("2", "3"))).isEqualTo(1);
+        assertThat(set.removeAllCounted(Arrays.asList("3", "4"))).isEqualTo(1);
+        transaction.commit();
+
+        assertThat(s).containsOnly("1", "2");
+    }
+
+    @Test
+    public void testTryAddAfterClear() {
+        RSet<String> s = redisson.getSet("test");
+        s.addAll(Arrays.asList("1", "2"));
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RSet<String> set = transaction.getSet("test");
+        set.clear();
+        assertThat(set.tryAdd("1")).isTrue();
+        set.clear();
+        assertThat(set.tryAdd("1")).isTrue();
+        assertThat(set.tryAdd("2")).isTrue();
+        transaction.commit();
+
+        assertThat(s).containsOnly("1", "2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {5000, -1})
+    @Timeout(20)
+    public void testBulkOperationsInDifferentThreads(long timeout) throws Exception {
+        RSet<String> s = redisson.getSet("test");
+        s.add("1");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults().timeout(timeout, TimeUnit.MILLISECONDS));
+        RSet<String> set = transaction.getSet("test");
+        assertThat(inNewThread(() -> set.tryAddAsync("2", "3"))).isTrue();
+        assertThat(inNewThread(() -> set.tryAddAsync("1", "2"))).isFalse();
+        assertThat(inNewThread(() -> set.addAllCountedAsync(Arrays.asList("1", "2", "4")))).isEqualTo(1);
+        assertThat(inNewThread(() -> set.removeAllCountedAsync(Arrays.asList("1", "2")))).isEqualTo(2);
+
+        RTransaction otherTransaction = redisson.createTransaction(TransactionOptions.defaults().timeout(500, TimeUnit.MILLISECONDS));
+        RFuture<Boolean> blocked = otherTransaction.<String>getSet("test").tryAddAsync("4");
+        Thread.sleep(300);
+        assertThat(blocked.isDone()).isFalse();
+
+        transaction.commit();
+        blocked.get();
+        otherTransaction.rollback();
+
+        assertThat(s).containsOnly("3", "4");
+        assertThat(redisson.getKeys().getKeysStream()).noneMatch(k -> k.endsWith(":lock"));
+    }
+
+    private <T> T inNewThread(Supplier<RFuture<T>> call) throws Exception {
+        FutureTask<T> task = new FutureTask<>(() -> call.get().get());
+        new Thread(task).start();
+        return task.get();
     }
 
 }

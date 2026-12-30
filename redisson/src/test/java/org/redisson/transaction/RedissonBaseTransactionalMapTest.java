@@ -395,4 +395,44 @@ public abstract class RedissonBaseTransactionalMapTest extends RedisDockerTest {
         assertThat(m.isExists()).isFalse();
     }
 
+    @Test
+    public void testFastReplaceAfterDeleteAndPut() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+        m.put("3", "4");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.delete()).isTrue();
+        map.fastPut("1", "5");
+        assertThat(map.fastReplace("1", "6")).isTrue();
+        assertThat(map.fastReplace("3", "7")).isFalse();
+        assertThat(map.fastPutIfExists("3", "7")).isFalse();
+        assertThat(map.delete()).isTrue();
+        assertThat(map.fastReplace("1", "8")).isFalse();
+        assertThat(map.fastPut("9", "10")).isTrue();
+        transaction.commit();
+
+        assertThat(m.readAllMap()).containsOnly(entry("9", "10"));
+    }
+
+    @Test
+    public void testFastReplaceInDifferentThreads() throws Exception {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            assertThat(map.fastReplace("1", "3")).isTrue();
+            assertThat(executor.submit(() -> map.fastReplace("1", "4")).get(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executor.shutdownNow();
+        }
+        transaction.commit();
+
+        assertThat(m.readAllMap()).containsOnly(entry("1", "4"));
+    }
+
 }

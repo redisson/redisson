@@ -78,6 +78,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     final List<TransactionalOperation> operations;
     final Map<HashValue, MapEntry> state = new HashMap<>();
     final RMap<K, V> map;
+    // null until the object is deleted in this transaction, then whether it's still deleted
     Boolean deleted;
     boolean hasExpiration;
 
@@ -137,6 +138,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 operations.add(operation);
                 CompletableFuture<Boolean> result = new CompletableFuture<>();
                 result.complete(!deleted);
+                state.replaceAll((k, v) -> MapEntry.NULL);
                 deleted = true;
                 return new CompletableFutureWrapper<>(result);
             }
@@ -387,7 +389,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            if (deleted != null && deleted) {
+            if (deleted != null) {
                 operations.add(mapOperation);
                 return CompletableFuture.completedFuture(false);
             }

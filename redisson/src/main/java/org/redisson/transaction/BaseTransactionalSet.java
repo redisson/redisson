@@ -53,6 +53,7 @@ public abstract class BaseTransactionalSet<V> extends BaseTransactionalObject {
     final RCollectionAsync<V> set;
     final RObject object;
     final String name;
+    // null until the object is deleted in this transaction, then whether it's still deleted
     Boolean deleted;
 
     boolean hasExpiration;
@@ -118,6 +119,7 @@ public abstract class BaseTransactionalSet<V> extends BaseTransactionalObject {
                 operations.add(operation);
                 CompletableFuture<Boolean> result = new CompletableFuture<>();
                 result.complete(!deleted);
+                state.replaceAll((k, v) -> NULL);
                 deleted = true;
                 return result;
             }
@@ -392,7 +394,7 @@ public abstract class BaseTransactionalSet<V> extends BaseTransactionalObject {
             CompletionStage<Boolean> exists;
             if (currentValue != null) {
                 exists = CompletableFuture.completedFuture(currentValue != NULL);
-            } else if (deleted != null && deleted) {
+            } else if (deleted != null) {
                 exists = CompletableFuture.completedFuture(false);
             } else {
                 exists = set.containsAsync(entry.getValue());
