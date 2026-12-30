@@ -359,6 +359,7 @@ public class RedissonSortedSet<V> extends RedissonExpirable implements RSortedSe
 
     @Override
     public boolean contains(final Object o) {
+        checkComparator();
         return binarySearch((V) o, codec).getIndex() >= 0;
     }
 
