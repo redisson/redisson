@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -85,6 +86,59 @@ public class RedissonMapTest extends BaseMapTest {
         }
         result.get(5, TimeUnit.SECONDS);
         assertThat(map.size()).isEqualTo(3);
+    }
+
+    @Test
+    public void testLoadAllWaitsForPendingIteratorAfterConcurrentLoads() throws Exception {
+        int parallelism = 4;
+        CountDownLatch started = new CountDownLatch(parallelism);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        CompletableFuture<Boolean> lastRead = new CompletableFuture<>();
+        AtomicInteger reads = new AtomicInteger();
+        MapLoaderAsync<Integer, Integer> loader = new MapLoaderAsync<Integer, Integer>() {
+            @Override
+            public CompletionStage<Integer> load(Integer key) {
+                started.countDown();
+                return release.thenApply(r -> key);
+            }
+
+            @Override
+            public AsyncIterator<Integer> loadAllKeys() {
+                return new AsyncIterator<Integer>() {
+                    private int key;
+
+                    @Override
+                    public CompletionStage<Boolean> hasNext() {
+                        if (reads.incrementAndGet() <= parallelism) {
+                            return CompletableFuture.completedFuture(true);
+                        }
+                        return lastRead;
+                    }
+
+                    @Override
+                    public CompletionStage<Integer> next() {
+                        return CompletableFuture.completedFuture(++key);
+                    }
+                };
+            }
+        };
+        RMap<Integer, Integer> map = redisson.getMap(org.redisson.api.options.MapOptions
+                .<Integer, Integer>name("pendingIterator").loaderAsync(loader));
+        CompletableFuture<Void> result = map.loadAllAsync(true, parallelism).toCompletableFuture();
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(reads.get()).isEqualTo(parallelism);
+            release.complete(null);
+            Awaitility.await().atMost(Duration.ofSeconds(5))
+                    .until(() -> reads.get() > parallelism && map.size() == parallelism);
+            assertThat(result).isNotDone();
+        } finally {
+            release.complete(null);
+            lastRead.complete(false);
+        }
+        result.get(5, TimeUnit.SECONDS);
+        assertThat(reads.get()).isEqualTo(parallelism + 1);
+        assertThat(map.readAllValues()).containsExactlyInAnyOrder(1, 2, 3, 4);
     }
 
     @Test

@@ -1281,9 +1281,8 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
         private final CompletableFuture<Void> result = new CompletableFuture<>();
         private Iterator<? extends K> keys;
         private AsyncIterator<K> asyncKeys;
-        private int active;
-        private boolean reading;
-        private boolean exhausted;
+        // One for the iterator until it is exhausted, plus one for each in-flight load.
+        private final AtomicInteger pending = new AtomicInteger(1);
 
         LoadAll(boolean replace, int parallelism) {
             this.replace = replace;
@@ -1327,57 +1326,55 @@ public class RedissonMap<K, V> extends RedissonExpirable implements RMap<K, V> {
             return null;
         }
 
-        // Only one iterator operation may be in flight. Completed loads immediately free a slot.
-        private synchronized void requestKey() {
-            if (result.isDone() || reading || active == parallelism) {
-                return;
-            }
-            if (exhausted) {
-                if (active == 0) {
-                    result.complete(null);
-                }
+        private void requestKey() {
+            if (result.isDone()) {
                 return;
             }
 
-            reading = true;
             CompletableFuture.runAsync(() -> {
                 if (keys != null) {
                     if (keys.hasNext()) {
-                        accept(true, keys.next());
+                        accept(keys.next());
                     } else {
-                        accept(false, null);
+                        release();
                     }
                 } else {
                     asyncKeys.hasNext().thenCompose(more -> {
                         if (!more) {
-                            accept(false, null);
+                            release();
                             return CompletableFuture.completedFuture(null);
                         }
-                        return asyncKeys.next().thenAccept(key -> accept(true, key));
+                        return asyncKeys.next().thenAccept(this::accept);
                     }).exceptionally(this::fail);
                 }
             }, executor).exceptionally(this::fail);
         }
 
-        private synchronized void accept(boolean more, K key) {
-            reading = false;
-            exhausted = !more;
+        private void accept(K key) {
             if (result.isDone()) {
                 return;
             }
-            if (key != null) {
-                active++;
-                long owner = getServiceManager().generateValue();
-                loadValue(getLock(key), key, replace, owner, executor).whenComplete(this::loaded);
+            if (key == null) {
+                requestKey();
+                return;
             }
-            requestKey();
+
+            // The previous count includes the iterator, so it equals the new number of loads.
+            int active = pending.getAndIncrement();
+            long owner = getServiceManager().generateValue();
+            loadValue(getLock(key), key, replace, owner, executor)
+                    .thenRun(this::release).exceptionally(this::fail);
+            if (active < parallelism) {
+                requestKey();
+            }
         }
 
-        private synchronized void loaded(V value, Throwable e) {
-            active--;
-            if (e != null) {
-                fail(e);
-            } else {
+        private void release() {
+            int remaining = pending.decrementAndGet();
+            if (remaining == 0) {
+                result.complete(null);
+            } else if (remaining == parallelism) {
+                // Only the first completion after reaching the limit resumes iteration.
                 requestKey();
             }
         }
