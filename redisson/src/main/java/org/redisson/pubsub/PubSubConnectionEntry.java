@@ -227,7 +227,7 @@ public class PubSubConnectionEntry {
             } else {
                 future = conn.psubscribe(promise, codec, channelNames.toArray(new ChannelName[0]));
             }
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             // The command was never sent, so no status reply will complete
             // subscribeFuture. Complete it here to release the channel lock
             // and fail the caller instead of leaking the semaphore.
