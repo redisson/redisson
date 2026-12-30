@@ -91,7 +91,7 @@ public interface RMapRx<K, V> extends RExpirableRx {
      * Loads all map entries to this Redis map using {@link org.redisson.api.map.MapLoader}.
      * 
      * @param replaceExistingValues - <code>true</code> if existed values should be replaced, <code>false</code> otherwise.  
-     * @param parallelism - parallelism level, used to increase speed of process execution
+     * @param parallelism maximum number of keys loaded concurrently by this invocation
      * @return void
      */
     Completable loadAll(boolean replaceExistingValues, int parallelism);
@@ -101,7 +101,7 @@ public interface RMapRx<K, V> extends RExpirableRx {
      * 
      * @param keys - map keys
      * @param replaceExistingValues - <code>true</code> if existed values should be replaced, <code>false</code> otherwise.
-     * @param parallelism - parallelism level, used to increase speed of process execution
+     * @param parallelism maximum number of keys loaded concurrently by this invocation
      * @return void
      */
     Completable loadAll(Set<? extends K> keys, boolean replaceExistingValues, int parallelism);

@@ -148,6 +148,7 @@ public final class ServiceManager {
     private IdleConnectionWatcher connectionWatcher;
 
     private final AtomicBoolean shutdownLatch = new AtomicBoolean();
+    private final Set<CompletableFuture<?>> pendingOperations = ConcurrentHashMap.newKeySet();
 
     private final ElementsSubscribeService elementsSubscribeService = new ElementsSubscribeService(this);
 
@@ -554,8 +555,19 @@ public final class ServiceManager {
                 });
     }
 
+    // Unlike lastFutures, these operations may wait indefinitely without a pending Redis command.
+    public void failOnShutdown(CompletableFuture<?> future) {
+        pendingOperations.add(future);
+        future.whenComplete((r, e) -> pendingOperations.remove(future));
+        // Also cover close() running before registration.
+        if (isShuttingDown()) {
+            future.completeExceptionally(new RedissonShutdownException("Redisson is shutdown"));
+        }
+    }
+
     public void close() {
         shutdownLatch.set(true);
+        pendingOperations.forEach(f -> f.completeExceptionally(new RedissonShutdownException("Redisson is shutdown")));
     }
 
     private volatile String lastClusterNodes;
