@@ -43,7 +43,7 @@ import java.util.function.Function;
  */
 public interface CommandAsyncExecutor {
 
-    enum SyncMode {AUTO, WAIT, WAIT_AOF}
+    enum SyncMode {AUTO, WAIT, WAIT_AOF, NONE}
 
     CommandAsyncExecutor copy(ObjectParams objectParams);
 
