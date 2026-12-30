@@ -554,4 +554,20 @@ public class RedissonSortedSetTest extends RedisDockerTest {
         assertThat(set2).containsExactly(1, 2, 3, 4);
     }
 
+    @Test
+    public void testContainsComparatorOfAnotherInstance() {
+        RSortedSet<Integer> set1 = redisson.getSortedSet("test");
+        assertThat(set1.trySetComparator(Comparator.reverseOrder())).isTrue();
+        set1.addAll(Arrays.asList(1, 2, 3));
+
+        RSortedSet<Integer> set2 = redisson.getSortedSet("test");
+        assertThat(set2.contains(1)).isTrue();
+        assertThat(set2.contains(3)).isTrue();
+        assertThat(set2.contains(4)).isFalse();
+
+        RSortedSet<Integer> set3 = redisson.getSortedSet("test");
+        assertThat(set3.containsAll(Arrays.asList(1, 2, 3))).isTrue();
+        assertThat(set3.containsAll(Arrays.asList(1, 4))).isFalse();
+    }
+
 }
