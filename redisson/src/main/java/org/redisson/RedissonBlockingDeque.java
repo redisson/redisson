@@ -27,6 +27,7 @@ import org.redisson.client.protocol.RedisCommands;
 import org.redisson.command.CommandAsyncExecutor;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -144,12 +145,12 @@ public class RedissonBlockingDeque<V> extends RedissonDeque<V> implements RBlock
 
     @Override
     public Map<String, List<V>> pollFirstFromAny(Duration duration, int count, String... queueNames) throws InterruptedException {
-        return blockingQueue.pollFirstFromAny(duration, count, queueNames);
+        return commandExecutor.getInterrupted(pollFirstFromAnyAsync(duration, count, queueNames));
     }
 
     @Override
     public Map<String, List<V>> pollLastFromAny(Duration duration, int count, String... queueNames) throws InterruptedException {
-        return blockingQueue.pollLastFromAny(duration, count, queueNames);
+        return commandExecutor.getInterrupted(pollLastFromAnyAsync(duration, count, queueNames));
     }
 
     @Override
@@ -159,12 +160,30 @@ public class RedissonBlockingDeque<V> extends RedissonDeque<V> implements RBlock
 
     @Override
     public RFuture<Map<String, List<V>>> pollFirstFromAnyAsync(Duration duration, int count, String... queueNames) {
-        return blockingQueue.pollFirstFromAnyAsync(duration, count, queueNames);
+        List<String> mappedNames = map(queueNames);
+        List<Object> params = new ArrayList<>();
+        params.add(toTimeoutSeconds(duration));
+        params.add(queueNames.length + 1);
+        params.add(getRawName());
+        params.addAll(mappedNames);
+        params.add("LEFT");
+        params.add("COUNT");
+        params.add(count);
+        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BLMPOP, params.toArray());
     }
 
     @Override
     public RFuture<Map<String, List<V>>> pollLastFromAnyAsync(Duration duration, int count, String... queueNames) {
-        return blockingQueue.pollLastFromAnyAsync(duration, count, queueNames);
+        List<String> mappedNames = map(queueNames);
+        List<Object> params = new ArrayList<>();
+        params.add(toTimeoutSeconds(duration));
+        params.add(queueNames.length + 1);
+        params.add(getRawName());
+        params.addAll(mappedNames);
+        params.add("RIGHT");
+        params.add("COUNT");
+        params.add(count);
+        return commandExecutor.writeAsync(getRawName(), codec, RedisCommands.BLMPOP, params.toArray());
     }
 
     @Override
