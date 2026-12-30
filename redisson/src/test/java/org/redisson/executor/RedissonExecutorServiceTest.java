@@ -32,6 +32,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -85,6 +86,48 @@ public class RedissonExecutorServiceTest extends RedisDockerTest {
 
         // The node has one worker: the second 1 s task is still running, and the 20 tasks wait behind it.
         assertThat(e.getTaskCount()).isEqualTo(21);
+    }
+
+    // https://github.com/redisson/redisson/issues/7550
+    // Two concurrent submits with the same task id must not both be accepted.
+    @Test
+    public void testConcurrentSubmitsWithSameId() throws Exception {
+        RExecutorService e = redisson.getExecutorService("test");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        int bothAccepted = 0;
+        try {
+            for (int i = 0; i < 30; i++) {
+                String id = "task-" + i + "-" + UUID.randomUUID();
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                AtomicInteger acceptedCount = new AtomicInteger();
+
+                Runnable submitRound = () -> {
+                    try {
+                        barrier.await(10, TimeUnit.SECONDS);
+                        try {
+                            e.submit(id, new RunnableTask());
+                            acceptedCount.incrementAndGet();
+                        } catch (IllegalArgumentException ex) {
+                            // duplicated id rejected
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException(ex);
+                    }
+                };
+
+                Future<?> f1 = pool.submit(submitRound);
+                Future<?> f2 = pool.submit(submitRound);
+                f1.get(30, TimeUnit.SECONDS);
+                f2.get(30, TimeUnit.SECONDS);
+
+                if (acceptedCount.get() == 2) {
+                    bothAccepted++;
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(bothAccepted).isZero();
     }
 
     @Test
