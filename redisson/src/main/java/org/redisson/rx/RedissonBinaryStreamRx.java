@@ -50,7 +50,7 @@ public class RedissonBinaryStreamRx {
     }
 
     public Single<Integer> write(ByteBuffer buf) {
-        return commandExecutor.flowable(() -> ((RFuture<Integer>) channel.write(buf))).singleOrError();
+        return commandExecutor.flowable(() -> ((RFuture<Integer>) channel.write(buf.duplicate()))).singleOrError();
     }
 
 }
