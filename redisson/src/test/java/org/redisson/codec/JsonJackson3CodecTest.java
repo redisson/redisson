@@ -661,6 +661,64 @@ class JsonJackson3CodecTest {
         }
     }
 
+    @Nested
+    class LongCompatibilityTests {
+
+        @Test
+        void testReadLongFieldWrittenByJsonJacksonCodec() throws IOException {
+            LongHolder holder = new LongHolder();
+            holder.count = 5L;
+            holder.name = "test";
+
+            ByteBuf encoded = new JsonJacksonCodec().getValueEncoder().encode(holder);
+            Object result = new JsonJackson3Codec().getValueDecoder().decode(encoded, null);
+
+            assertThat(result).isInstanceOf(LongHolder.class);
+            LongHolder decoded = (LongHolder) result;
+            assertThat(decoded.count).isEqualTo(5L);
+            assertThat(decoded.name).isEqualTo("test");
+            encoded.release();
+        }
+
+        @Test
+        void testLongFieldKeepsScalarFormat() throws IOException {
+            LongHolder holder = new LongHolder();
+            holder.count = 5L;
+            holder.name = "test";
+
+            JsonJackson3Codec codec = new JsonJackson3Codec();
+            ByteBuf encoded = codec.getValueEncoder().encode(holder);
+            assertThat(encoded.toString(StandardCharsets.UTF_8))
+                    .contains("\"count\":5")
+                    .doesNotContain("java.lang.Long");
+
+            LongHolder decoded = (LongHolder) codec.getValueDecoder().decode(encoded, null);
+            assertThat(decoded.count).isEqualTo(5L);
+            encoded.release();
+        }
+
+        @Test
+        void testReadLongMapWrittenByJsonJacksonCodec() throws IOException {
+            Map<String, Object> original = new LinkedHashMap<>();
+            original.put("count", 5L);
+            original.put("name", "test");
+
+            ByteBuf encoded = new JsonJacksonCodec().getValueEncoder().encode(original);
+            Object decoded = new JsonJackson3Codec().getValueDecoder().decode(encoded, null);
+
+            assertThat(decoded).isInstanceOf(Map.class);
+            Map<?, ?> decodedMap = (Map<?, ?>) decoded;
+            assertThat(decodedMap.get("count")).isEqualTo(5L);
+            assertThat(decodedMap.get("name")).isEqualTo("test");
+            encoded.release();
+        }
+    }
+
+    public static class LongHolder {
+        public Long count;
+        public String name;
+    }
+
     public static final class TestSecret {
         private String value;
 

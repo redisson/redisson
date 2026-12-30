@@ -27,11 +27,17 @@ import org.redisson.client.codec.BaseCodec;
 import org.redisson.client.handler.State;
 import org.redisson.client.protocol.Decoder;
 import org.redisson.client.protocol.Encoder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.*;
+import tools.jackson.databind.deser.std.StdDeserializer;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
 import tools.jackson.databind.jsontype.PolymorphicTypeValidator;
+import tools.jackson.databind.module.SimpleModule;
+import tools.jackson.databind.type.LogicalType;
 import tools.jackson.databind.type.TypeFactory;
 
 import java.io.IOException;
@@ -133,6 +139,52 @@ public class JsonJackson3Codec extends BaseCodec {
                 elementName = elementName.substring(idx + 1, elementName.length() - 1);
             }
             return elementName.startsWith("java.") || allowedClasses.contains(elementName);
+        }
+    }
+
+    /**
+     * {@link JsonJacksonCodec} always adds type information for {@link Long} values,
+     * writing them in the {@code ["java.lang.Long",5]} form, while this codec writes
+     * a plain number. This deserializer accepts both forms so data written by
+     * {@link JsonJacksonCodec} remains readable.
+     */
+    static class LegacyLongDeserializer extends StdDeserializer<Long> {
+
+        private static final long serialVersionUID = -5913772228336605017L;
+
+        LegacyLongDeserializer() {
+            super(Long.class);
+        }
+
+        @Override
+        public Long deserialize(JsonParser p, DeserializationContext ctxt) throws JacksonException {
+            if (p.currentToken() == JsonToken.START_ARRAY) {
+                return deserializeTypedLong(p, ctxt);
+            }
+            if (p.isExpectedNumberIntToken()) {
+                return p.getLongValue();
+            }
+            return _parseLong(p, ctxt, Long.class);
+        }
+
+        private Long deserializeTypedLong(JsonParser p, DeserializationContext ctxt) throws JacksonException {
+            p.nextToken();
+            String typeId = p.getString();
+            if (!Long.class.getName().equals(typeId)) {
+                return (Long) ctxt.handleUnexpectedToken(Long.class, p);
+            }
+            p.nextToken();
+            Long value = _parseLong(p, ctxt, Long.class);
+            p.nextToken();
+            if (p.currentToken() != JsonToken.END_ARRAY) {
+                return (Long) ctxt.handleUnexpectedToken(Long.class, p);
+            }
+            return value;
+        }
+
+        @Override
+        public LogicalType logicalType() {
+            return LogicalType.Integer;
         }
     }
 
@@ -261,6 +313,8 @@ public class JsonJackson3Codec extends BaseCodec {
         PolymorphicTypeValidator typeValidator = createPolymorphicTypeValidator();
 
         builder.addMixIn(UUID.class, UuidMixin.class);
+        builder.addModule(new SimpleModule()
+                .addDeserializer(Long.class, new LegacyLongDeserializer()));
         builder.activateDefaultTypingAsProperty(typeValidator,
                 DefaultTyping.NON_FINAL, "@class");
     }
