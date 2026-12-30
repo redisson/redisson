@@ -48,11 +48,18 @@ abstract class EvictionTask implements TimerTask {
     volatile boolean cancelled;
 
     EvictionTask(CommandAsyncExecutor executor) {
+        this(executor,
+                executor.getServiceManager().getCfg().getMinCleanUpDelay(),
+                executor.getServiceManager().getCfg().getMaxCleanUpDelay(),
+                executor.getServiceManager().getCfg().getCleanUpKeysAmount());
+    }
+
+    EvictionTask(CommandAsyncExecutor executor, int minDelay, int maxDelay, int keysLimit) {
         super();
         this.executor = executor;
-        this.minDelay = executor.getServiceManager().getCfg().getMinCleanUpDelay();
-        this.maxDelay = executor.getServiceManager().getCfg().getMaxCleanUpDelay();
-        this.keysLimit = executor.getServiceManager().getCfg().getCleanUpKeysAmount();
+        this.minDelay = minDelay;
+        this.maxDelay = maxDelay;
+        this.keysLimit = keysLimit;
         this.delay = minDelay;
     }
 
@@ -84,39 +91,46 @@ abstract class EvictionTask implements TimerTask {
             }
 
             log.debug("{} elements evicted. Object name: {}", size, getName());
-            
-            if (size == -1) {
-                schedule();
-                return;
-            }
 
-            if (sizeHistory.size() == 2) {
-                if (sizeHistory.peekFirst() > sizeHistory.peekLast()
-                        && sizeHistory.peekLast() > size) {
-                    delay = Math.min(maxDelay, (int) (delay*1.5));
-                }
+            updateDelay(size);
+            schedule();
+        });
+    }
+
+    void updateDelay(int size) {
+        // -1 means another instance holds the eviction latch and this run
+        // evicted nothing. Count it as an empty run so the delay still
+        // backs off; otherwise every losing instance keeps retrying at
+        // the minimum delay and multiplies the eviction script load.
+        if (size == -1) {
+            size = 0;
+        }
+
+        if (sizeHistory.size() == 2) {
+            if (sizeHistory.peekFirst() > sizeHistory.peekLast()
+                    && sizeHistory.peekLast() > size) {
+                delay = Math.min(maxDelay, (int) (delay*1.5));
+            }
 
 //                    if (sizeHistory.peekFirst() < sizeHistory.peekLast()
 //                            && sizeHistory.peekLast() < size) {
 //                        prevDelay = Math.max(minDelay, prevDelay/2);
 //                    }
 
-                if (sizeHistory.peekFirst().intValue() == sizeHistory.peekLast()
-                        && sizeHistory.peekLast().intValue() == size) {
-                    if (size >= keysLimit) {
-                        delay = Math.max(minDelay, delay/4);
-                    }
-                    if (size == 0) {
-                        delay = Math.min(maxDelay, (int) (delay*1.5));
-                    }
+            if (sizeHistory.peekFirst().intValue() == sizeHistory.peekLast()
+                    && sizeHistory.peekLast().intValue() == size) {
+                if (size >= keysLimit) {
+                    delay = Math.max(minDelay, delay/4);
                 }
-
-                sizeHistory.pollFirst();
+                if (size == 0) {
+                    delay = Math.min(maxDelay, (int) (delay*1.5));
+                }
             }
 
-            sizeHistory.add(size);
-            schedule();
-        });
+            sizeHistory.pollFirst();
+        }
+
+        sizeHistory.add(size);
     }
 
 }
