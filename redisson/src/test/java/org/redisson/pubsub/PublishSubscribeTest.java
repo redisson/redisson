@@ -14,7 +14,9 @@ import org.redisson.client.BaseRedisPubSubListener;
 import org.redisson.client.ChannelName;
 import org.redisson.client.RedisNodeNotFoundException;
 import org.redisson.client.RedisPubSubListener;
+import org.redisson.client.RedisPubSubConnection;
 import org.redisson.client.RedisTimeoutException;
+import org.redisson.client.protocol.pubsub.PubSubType;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.config.MasterSlaveServersConfig;
@@ -23,6 +25,7 @@ import org.redisson.connection.ServiceManager;
 import org.redisson.misc.AsyncSemaphore;
 
 import java.lang.reflect.Proxy;
+import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -265,6 +268,45 @@ public class PublishSubscribeTest {
 
         assertSame(failedFuture, subscribeFuture);
         assertTrue(subscribeFuture.isCompletedExceptionally());
+        assertTrue(waiter.isDone());
+    }
+
+    @Test
+    public void testSynchronousSubscribeFailureReleasesSemaphore(
+            @Mocked RedisPubSubConnection connection, @Mocked ServiceManager serviceManager) {
+        ChannelName channelName = new ChannelName("redisson_lock__channel__test");
+        ConnectionManager connectionManager = (ConnectionManager) Proxy.newProxyInstance(
+                ConnectionManager.class.getClassLoader(), new Class[] {ConnectionManager.class},
+                (proxy, method, args) -> {
+                    if ("getServiceManager".equals(method.getName())) {
+                        return serviceManager;
+                    }
+                    if ("getSubscribeService".equals(method.getName())) {
+                        return publishSubscribeService;
+                    }
+                    return null;
+                });
+
+        new Expectations() {{
+            serviceManager.getConfig();
+            result = new MasterSlaveServersConfig();
+            connection.ssubscribe((CompletableFuture<Void>) any, (Codec) any, (ChannelName[]) any);
+            result = new NullPointerException("codec is null");
+            publishSubscribeService.unsubscribe((ChannelName) any, (PubSubConnectionEntry) any, (PubSubType) any);
+            result = CompletableFuture.completedFuture(null);
+        }};
+
+        PubSubConnectionEntry entry = new PubSubConnectionEntry(connection, connectionManager, null);
+        AsyncSemaphore semaphore = new AsyncSemaphore(1);
+        semaphore.acquire().join();
+        CompletableFuture<Void> waiter = semaphore.acquire();
+        assertFalse(waiter.isDone());
+
+        CompletableFuture<PubSubConnectionEntry> promise = new CompletableFuture<>();
+        entry.subscribe(LongCodec.INSTANCE, Collections.singletonList(channelName), promise,
+                PubSubType.SSUBSCRIBE, semaphore, new RedisPubSubListener[] {new BaseRedisPubSubListener()});
+
+        assertTrue(promise.isCompletedExceptionally());
         assertTrue(waiter.isDone());
     }
 }
