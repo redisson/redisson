@@ -50,7 +50,7 @@ public class RedissonBinaryStreamReactive {
     }
 
     public Mono<Integer> write(ByteBuffer buf) {
-        return commandExecutor.reactive(() -> (RFuture<Integer>) channel.write(buf));
+        return commandExecutor.reactive(() -> (RFuture<Integer>) channel.write(buf.duplicate()));
     }
 
 }

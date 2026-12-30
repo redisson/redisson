@@ -26,14 +26,34 @@ public class RedissonBinaryStreamTest extends RedisDockerTest {
 
         AsynchronousByteChannel channel = stream.getAsynchronousChannel();
         ByteBuffer bb = ByteBuffer.wrap(new byte[]{1, 2, 3, 4, 5, 6, 7});
-        channel.write(bb).get();
+        assertThat(channel.write(bb).get()).isEqualTo(7);
+        assertThat(bb.hasRemaining()).isFalse();
 
         AsynchronousByteChannel channel2 = stream.getAsynchronousChannel();
         ByteBuffer b = ByteBuffer.allocate(7);
         channel2.read(b).get();
 
         b.flip();
+        bb.flip();
         assertThat(b).isEqualByComparingTo(bb);
+    }
+
+    @Test
+    public void testChannelWriteConsumesBuffer() throws IOException {
+        RBinaryStream stream = redisson.getBinaryStream("test");
+        SeekableByteChannel c = stream.getChannel();
+
+        ByteBuffer src = ByteBuffer.wrap(new byte[]{1, 2, 3, 4, 5});
+        src.position(1);
+        int writes = 0;
+        while (src.hasRemaining()) {
+            assertThat(writes++).isZero();
+            assertThat(c.write(src)).isEqualTo(4);
+        }
+
+        assertThat(src.position()).isEqualTo(5);
+        assertThat(c.position()).isEqualTo(4);
+        assertThat(stream.get()).isEqualTo(new byte[]{2, 3, 4, 5});
     }
 
     @Test
