@@ -17,6 +17,7 @@ package org.redisson.transaction;
 
 import io.netty.buffer.ByteBuf;
 import org.redisson.RedissonMap;
+import org.redisson.RedissonMultiLock;
 import org.redisson.RedissonObject;
 import org.redisson.ScanResult;
 import org.redisson.api.RFuture;
@@ -77,9 +78,11 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     private final long timeout;
     final List<TransactionalOperation> operations;
     final Map<HashValue, MapEntry> state = new HashMap<>();
-    // Reuse the lock-owner thread id per key so async/reactive chains that
-    // continue on another thread can re-enter the same transactional lock.
-    final Map<HashValue, Long> lockedKeysThreadIds = new HashMap<>();
+    // One lock-owner thread id for the whole transactional map. Async/reactive
+    // continuations usually run on another thread; reusing this id lets every
+    // write path (including MultiLock putAll/fastRemove) re-enter locks taken
+    // earlier in the same transaction instead of waiting on itself.
+    private final AtomicLong lockThreadId = new AtomicLong(-1);
     final RMap<K, V> map;
     Boolean deleted;
     boolean hasExpiration;
@@ -109,7 +112,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     public RFuture<Boolean> unlinkAsync(CommandAsyncExecutor commandExecutor) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(null);
         return deleteAsync(commandExecutor, new UnlinkOperation(map.getName(), null, lockName, threadId, transactionId));
     }
     
@@ -130,12 +133,13 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     public RFuture<Boolean> deleteAsync(CommandAsyncExecutor commandExecutor) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(null);
         return deleteAsync(commandExecutor, new DeleteOperation(map.getName(), null, lockName, transactionId, threadId));
     }
 
     protected RFuture<Boolean> deleteAsync(CommandAsyncExecutor commandExecutor, TransactionalOperation operation) {
-        return executeLocked(timeout, () -> {
+        long threadId = getOrCreateLockThreadId(null);
+        return executeLocked(threadId, timeout, () -> {
             if (deleted != null) {
                 operations.add(operation);
                 CompletableFuture<Boolean> result = new CompletableFuture<>();
@@ -228,7 +232,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
     
     protected RFuture<V> addAndGetOperationAsync(K key, Number value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return executeLocked(key, () -> {
             HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
@@ -249,8 +253,11 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture((V) convertor.convert(res.toPlainString()));
             }
 
-            return map.getAsync(key).thenApply(r -> {
-                BigDecimal currentValue = new BigDecimal(r.toString());
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(r -> {
+                // Missing key behaves like Redis HINCRBYFLOAT / in-state MapEntry.NULL.
+                BigDecimal currentValue = r == null ? BigDecimal.ZERO : new BigDecimal(r.toString());
                 BigDecimal res = currentValue.add(new BigDecimal(value.toString()));
 
                 operations.add(new MapAddAndGetOperation(map, key, value, transactionId, threadId));
@@ -266,7 +273,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<V> putIfExistsOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return putIfExistsOperationAsync(key, value, new MapPutIfExistsOperation(map, key, value, transactionId, threadId));
     }
 
@@ -287,7 +294,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(null);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(mapOperation);
                 if (res != null) {
                     state.put(keyHash, new MapEntry(key, value));
@@ -301,7 +310,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<V> putIfAbsentOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return putIfAbsentOperationAsync(key, value, new MapPutIfAbsentOperation(map, key, value, transactionId, threadId));
     }
 
@@ -322,7 +331,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture((V) entry.getValue());
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(mapOperation);
                 if (res == null) {
                     state.put(keyHash, new MapEntry(key, value));
@@ -336,7 +347,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
     
     protected final RFuture<V> putOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return putOperationAsync(key, value, new MapPutOperation(map, key, value, transactionId, threadId));
     }
 
@@ -357,7 +368,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture((V) entry.getValue());
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(operation);
                 state.put(keyHash, new MapEntry(key, value));
                 if (deleted != null) {
@@ -369,7 +382,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<Boolean> fastPutIfExistsOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return fastPutIfExistsOperationAsync(key, value, new MapFastPutIfExistsOperation(map, key, value, transactionId, threadId));
     }
 
@@ -390,7 +403,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(mapOperation);
                 if (res != null) {
                     state.put(keyHash, new MapEntry(key, value));
@@ -404,7 +419,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<Boolean> fastPutIfAbsentOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return fastPutIfAbsentOperationAsync(key, value, new MapFastPutIfAbsentOperation(map, key, value, transactionId, threadId));
     }
 
@@ -424,7 +439,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(mapOperation);
                 boolean isUpdated = res == null;
                 if (isUpdated) {
@@ -439,7 +456,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
     
     protected RFuture<Boolean> fastPutOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return fastPutOperationAsync(key, value, new MapFastPutOperation(map, key, value, transactionId, threadId));
     }
 
@@ -457,7 +474,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(entry == MapEntry.NULL);
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(operation);
                 state.put(keyHash, new MapEntry(key, value));
                 if (deleted != null) {
@@ -472,9 +491,8 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     
     @SuppressWarnings("unchecked")
     protected RFuture<Long> fastRemoveOperationAsync(K... keys) {
-        long threadId = Thread.currentThread().getId();
-        List<RLock> locks = Arrays.stream(keys).map(k -> getLock(k)).collect(Collectors.toList());
-        return executeLocked(timeout, () -> {
+        long threadId = getOrCreateLockThreadId(null);
+        return executeLocked(Arrays.asList(keys), () -> {
             AtomicLong counter = new AtomicLong();
             List<K> keyList = new ArrayList<>(Arrays.asList(keys));
             for (Iterator<K> iterator = keyList.iterator(); iterator.hasNext();) {
@@ -490,8 +508,14 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 }
             }
 
+            if (keyList.isEmpty()) {
+                return CompletableFuture.completedFuture(counter.get());
+            }
+
             // TODO optimize
-            return ((RedissonMap<K, V>) map).getAllAsync(new HashSet<>(keyList), Long.MIN_VALUE).thenApply(res -> {
+            // Read Redis directly. getAllAsync() may invoke MapLoader which
+            // tries to lock entries the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getAllOperationAsync(new HashSet<>(keyList)).thenApply(res -> {
                 for (K key : res.keySet()) {
                     HashValue keyHash = toKeyHash(key);
                     operations.add(new MapFastRemoveOperation(map, key, transactionId, threadId));
@@ -500,14 +524,21 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 }
                 // Release locks for keys that do not exist in Redis.
                 // Locks were acquired for all keys, but operations are only added for keys that exist.
+                // Skip keys already owned by a prior buffered write — that op unlocks on
+                // commit/rollback, and early unlock would strip its hold after re-entry.
                 for (K key : keyList) {
-                    if (!res.containsKey(key)) {
+                    if (!res.containsKey(key) && !hasPendingMapOperation(key)) {
                         getLock(key).unlockAsync(threadId);
                     }
                 }
                 return counter.get();
             });
-        }, locks);
+        });
+    }
+
+    private boolean hasPendingMapOperation(Object key) {
+        return operations.stream()
+                .anyMatch(op -> op instanceof MapOperation && Objects.equals(((MapOperation) op).getKey(), key));
     }
     
     public RFuture<Integer> valueSizeAsync(K key) {
@@ -646,7 +677,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
 
 
     protected RFuture<V> removeOperationAsync(K key) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return executeLocked(key, () -> {
             HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
@@ -659,7 +690,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture((V) entry.getValue());
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(new MapRemoveOperation(map, key, transactionId, threadId));
                 if (res != null) {
                     state.put(keyHash, MapEntry.NULL);
@@ -670,7 +703,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
     
     protected RFuture<Boolean> removeOperationAsync(Object key, Object value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return executeLocked((K) key, () -> {
             HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
@@ -688,7 +721,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            return map.getAsync((K) key).thenApply(r -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync((K) key).thenApply(r -> {
                 operations.add(new MapRemoveOperation(map, key, value, transactionId, threadId));
                 boolean res = isEqual(r, value);
                 if (res) {
@@ -712,9 +747,8 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<Void> putAllOperationAsync(Map<? extends K, ? extends V> entries) {
-        long threadId = Thread.currentThread().getId();
-        List<RLock> list = entries.keySet().stream().map(k -> getLock(k)).collect(Collectors.toList());
-        return executeLocked(timeout, () -> {
+        long threadId = getOrCreateLockThreadId(null);
+        return executeLocked(new ArrayList<>(entries.keySet()), () -> {
             for (Entry<? extends K, ? extends V> entry : entries.entrySet()) {
                 operations.add(new MapPutOperation(map, entry.getKey(), entry.getValue(), transactionId, threadId));
                 HashValue keyHash = toKeyHash(entry.getKey());
@@ -726,11 +760,11 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
             }
 
             return CompletableFuture.completedFuture(null);
-        }, list);
+        });
     }
     
     protected RFuture<Boolean> replaceOperationAsync(K key, V oldValue, V newValue) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return executeLocked(key, () -> {
             HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
@@ -748,7 +782,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture(false);
             }
 
-            return map.getAsync(key).thenApply(r -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(r -> {
                 operations.add(new MapReplaceOperation(map, key, newValue, oldValue, transactionId, threadId));
                 boolean res = isEqual(r, oldValue);
                 if (res) {
@@ -760,7 +796,7 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<V> replaceOperationAsync(K key, V value) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return executeLocked(key, () -> {
             HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
@@ -774,7 +810,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 return CompletableFuture.completedFuture((V) entry.getValue());
             }
 
-            return map.getAsync(key).thenApply(res -> {
+            // Read Redis directly. map.getAsync() may invoke MapLoader which
+            // tries to lock the same entry the transaction already holds (#5198).
+            return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(res -> {
                 operations.add(new MapReplaceOperation(map, key, value, transactionId, threadId));
                 if (res != null) {
                     state.put(keyHash, new MapEntry(key, value));
@@ -785,13 +823,9 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     protected RFuture<Boolean> fastReplaceOperationAsync(K key, V value) {
-        HashValue keyHash = toKeyHash(key);
-        // Prefer the thread id that already owns this key's transactional lock.
-        // Async/reactive continuations usually run on another thread; using a new
-        // id would wait for the lock held by the same transaction.
-        long threadId = lockedKeysThreadIds.getOrDefault(keyHash, Thread.currentThread().getId());
-        return executeLocked(threadId, timeout, () -> {
-            lockedKeysThreadIds.putIfAbsent(keyHash, threadId);
+        long threadId = getOrCreateLockThreadId(key);
+        return executeLocked(key, () -> {
+            HashValue keyHash = toKeyHash(key);
             MapEntry entry = state.get(keyHash);
             if (entry != null) {
                 operations.add(new MapFastReplaceOperation(map, key, value, transactionId, threadId));
@@ -812,12 +846,49 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
                 }
                 return res != null;
             });
-        }, getLock(key));
+        });
+    }
+
+    /**
+     * Reuse one lock-owner thread id for the whole transactional map so
+     * async/reactive continuations (and MultiLock) can re-enter locks taken
+     * earlier in the same transaction.
+     */
+    protected long getOrCreateLockThreadId(Object key) {
+        long current = lockThreadId.get();
+        if (current != -1) {
+            return current;
+        }
+        long threadId = Thread.currentThread().getId();
+        if (lockThreadId.compareAndSet(-1, threadId)) {
+            return threadId;
+        }
+        return lockThreadId.get();
     }
 
     protected <R> RFuture<R> executeLocked(K key, Supplier<CompletionStage<R>> runnable) {
-        RLock lock = getLock(key);
-        return executeLocked(timeout, runnable, lock);
+        long threadId = getOrCreateLockThreadId(key);
+        return executeLocked(threadId, timeout, runnable, getLock(key));
+    }
+
+    protected <R> RFuture<R> executeLocked(Collection<K> keys, Supplier<CompletionStage<R>> runnable) {
+        // Keep MultiLock's try-acquire / release-all / retry semantics. A single
+        // transaction-scoped owner id lets MultiLock re-enter keys locked by
+        // earlier single-key writes from async/reactive continuations.
+        List<RLock> locks = keys.stream().distinct().map(this::getLock).collect(Collectors.toList());
+        if (locks.isEmpty()) {
+            return new CompletableFutureWrapper<>(runnable.get());
+        }
+        long threadId = getOrCreateLockThreadId(null);
+        RedissonMultiLock multiLock = new RedissonMultiLock(locks.toArray(new RLock[0]));
+        CompletionStage<R> f = multiLock.lockAsync(timeout, TimeUnit.MILLISECONDS, threadId)
+                .thenCompose(res -> runnable.get())
+                .whenComplete((r, e) -> {
+                    if (e != null) {
+                        multiLock.unlockAsync(threadId);
+                    }
+                });
+        return new CompletableFutureWrapper<>(f);
     }
 
     protected RLock getLock(K key) {
@@ -831,8 +902,8 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     public RFuture<Boolean> expireAsync(long timeToLive, TimeUnit timeUnit, String param, String... keys) {
-        long currentThreadId = Thread.currentThread().getId();
-        return executeLocked(timeout, () -> {
+        long currentThreadId = getOrCreateLockThreadId(null);
+        return executeLocked(currentThreadId, timeout, () -> {
             if (isExists()) {
                 operations.add(new ExpireOperation(map.getName(), null, lockName, currentThreadId, transactionId, timeToLive, timeUnit, param, keys));
                 hasExpiration = true;
@@ -848,8 +919,8 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     public RFuture<Boolean> expireAtAsync(long timestamp, String param, String... keys) {
-        long currentThreadId = Thread.currentThread().getId();
-        return executeLocked(timeout, () -> {
+        long currentThreadId = getOrCreateLockThreadId(null);
+        return executeLocked(currentThreadId, timeout, () -> {
             if (isExists()) {
                 operations.add(new ExpireAtOperation(map.getName(), null, lockName, currentThreadId, transactionId, timestamp, param, keys));
                 hasExpiration = true;
@@ -865,8 +936,8 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
     }
 
     public RFuture<Boolean> clearExpireAsync() {
-        long currentThreadId = Thread.currentThread().getId();
-        return executeLocked(timeout, () -> {
+        long currentThreadId = getOrCreateLockThreadId(null);
+        return executeLocked(currentThreadId, timeout, () -> {
             if (hasExpiration) {
                 operations.add(new ClearExpireOperation(map.getName(), null, lockName, currentThreadId, transactionId));
                 hasExpiration = false;
