@@ -177,13 +177,14 @@ public final class RedisURI {
     }
     
     public boolean equals(InetSocketAddress entryAddr) {
-        String ip = trimIpv6Brackets(getHost());
-        if (((entryAddr.getHostName() != null && entryAddr.getHostName().equals(ip))
-                || entryAddr.getAddress().getHostAddress().equals(ip))
-                && entryAddr.getPort() == getPort()) {
-            return true;
+        if (entryAddr == null) {
+            return false;
         }
-        return false;
+        String ip = trimIpv6Brackets(getHost());
+        // getAddress() is null for an unresolved address, in which case only the host name can match
+        boolean hostMatches = ip.equals(entryAddr.getHostName())
+                || (entryAddr.getAddress() != null && ip.equals(entryAddr.getAddress().getHostAddress()));
+        return hostMatches && entryAddr.getPort() == getPort();
     }
 
     @Override

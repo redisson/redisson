@@ -3,6 +3,8 @@ package org.redisson.misc;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetSocketAddress;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class RedisURITest {
@@ -96,6 +98,17 @@ public class RedisURITest {
         assertThat(uri.isSsl()).isTrue();
         assertThat(uri.getHost()).isEqualTo("192.168.0.10");
         assertThat(uri.getPort()).isEqualTo(6379);
+    }
+
+    @Test
+    public void testEqualsUnresolvedAddress() {
+        RedisURI uri = new RedisURI("redis://localhost:6379");
+
+        // An unresolved address has no InetAddress, so comparing against a different
+        // host must return false instead of throwing a NullPointerException
+        assertThat(uri.equals(InetSocketAddress.createUnresolved("example.com", 6379))).isFalse();
+        assertThat(uri.equals(InetSocketAddress.createUnresolved("localhost", 6379))).isTrue();
+        assertThat(uri.equals(InetSocketAddress.createUnresolved("localhost", 6380))).isFalse();
     }
 
     @Test
