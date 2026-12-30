@@ -15,6 +15,8 @@
  */
 package org.redisson.cache;
 
+import org.redisson.misc.WrappedLock;
+
 import java.util.*;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,7 +39,7 @@ import java.util.function.Function;
 public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
 
     final int size;
-    private final Object admissionLock = new Object();
+    private final WrappedLock admissionLock = new WrappedLock();
     private int pendingLoads;
     final ConcurrentMap<K, CachedValue<K, V>> map = new ConcurrentHashMap<>();
     private final long timeToLiveInMillis;
@@ -534,9 +536,7 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
                 onValueRemove(existing);
             }
             if (entry != null && existing == null && size > 0) {
-                synchronized (admissionLock) {
-                    pendingLoads++;
-                }
+                admissionLock.execute(() -> pendingLoads++);
                 pending.set(true);
             } else if (entry != null) {
                 onValueCreate(entry);
@@ -571,29 +571,34 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
 
     private void finishLoad() {
         // Loads that found no eviction candidate can now evict registered entries.
-        // Only reserve work under the lock. Removal may block on an unrelated map bin.
-        boolean released = false;
+        int current = Integer.MAX_VALUE;
         try {
-            int previous = Integer.MAX_VALUE;
             while (true) {
-                synchronized (admissionLock) {
-                    int current = map.size();
-                    if (current - size < pendingLoads || current >= previous) {
-                        pendingLoads--;
-                        released = true;
-                        return;
-                    }
-                    previous = current;
+                current = reserveEviction(current);
+                if (current == 0) {
+                    return;
                 }
+                // Removal may block on an unrelated map bin. Keep it outside the lock.
                 onMapFull();
             }
         } finally {
-            if (!released) {
-                synchronized (admissionLock) {
-                    pendingLoads--;
-                }
+            if (current > 0) {
+                // An exception interrupted eviction before the load was released.
+                admissionLock.execute(() -> pendingLoads--);
             }
         }
+    }
+
+    private int reserveEviction(int previous) {
+        return admissionLock.execute(() -> {
+            int current = map.size();
+            // Leave one eviction per other pending load and stop if no progress was made.
+            if (current - size < pendingLoads || current >= previous) {
+                pendingLoads--;
+                return 0;
+            }
+            return current;
+        });
     }
 
     @Override
