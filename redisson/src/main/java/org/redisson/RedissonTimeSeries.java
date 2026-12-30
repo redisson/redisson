@@ -2202,7 +2202,11 @@ public class RedissonTimeSeries<V, L> extends RedissonExpirable implements RTime
         if (limit < 0) {
             return new CompletableFutureWrapper<>(Collections.<TimeSeriesEntry<V, L>>emptyList());
         }
-        return collectAsync(codec, EVAL_ENTRIES, COLLECT_ENTRIES, reverse,
+        RedisCommand<List<TimeSeriesEntry<Object, Object>>> command = EVAL_ENTRIES;
+        if (reverse) {
+            command = EVAL_ENTRIES_REVERSE;
+        }
+        return collectAsync(codec, command, COLLECT_ENTRIES, reverse,
                 startTimestamp, endTimestamp, limit, label, labelMode);
     }
 
