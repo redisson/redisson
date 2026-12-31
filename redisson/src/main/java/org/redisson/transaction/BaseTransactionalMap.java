@@ -257,7 +257,10 @@ public class BaseTransactionalMap<K, V> extends BaseTransactionalObject {
             // tries to lock the same entry the transaction already holds (#5198).
             return ((RedissonMap<K, V>) map).getOperationAsync(key).thenApply(r -> {
                 // Missing key behaves like Redis HINCRBYFLOAT / in-state MapEntry.NULL.
-                BigDecimal currentValue = r == null ? BigDecimal.ZERO : new BigDecimal(r.toString());
+                BigDecimal currentValue = BigDecimal.ZERO;
+                if (r != null) {
+                    currentValue = new BigDecimal(r.toString());
+                }
                 BigDecimal res = currentValue.add(new BigDecimal(value.toString()));
 
                 operations.add(new MapAddAndGetOperation(map, key, value, transactionId, threadId));
