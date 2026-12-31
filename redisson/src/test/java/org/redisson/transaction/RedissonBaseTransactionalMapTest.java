@@ -11,9 +11,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -168,6 +170,200 @@ public abstract class RedissonBaseTransactionalMapTest extends RedisDockerTest {
         transaction2.commit();
         
         assertThat(m.get("3")).isEqualTo("30");
+    }
+
+    @Test
+    public void testFastReplace() {
+        RMap<String, String> m = getMap();
+        m.put("1", "2");
+        m.put("3", "4");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+        assertThat(map.fastReplace("3", "10")).isTrue();
+        assertThat(map.fastReplace("5", "0")).isFalse();
+        assertThat(map.get("3")).isEqualTo("10");
+
+        // Changes must stay local to the transaction until commit.
+        assertThat(m.get("3")).isEqualTo("4");
+        assertThat(m.size()).isEqualTo(2);
+
+        transaction.rollback();
+
+        assertThat(m.get("3")).isEqualTo("4");
+        assertThat(m.get("5")).isNull();
+        assertThat(m.size()).isEqualTo(2);
+
+        RTransaction transaction2 = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map2 = getTransactionalMap(transaction2);
+        assertThat(map2.fastReplace("3", "20")).isTrue();
+        assertThat(map2.fastReplace("3", "30")).isTrue();
+        assertThat(map2.fastReplace("5", "0")).isFalse();
+
+        assertThat(m.get("3")).isEqualTo("4");
+        assertThat(m.size()).isEqualTo(2);
+
+        transaction2.commit();
+
+        assertThat(m.get("3")).isEqualTo("30");
+        assertThat(m.get("5")).isNull();
+        assertThat(m.size()).isEqualTo(2);
+    }
+
+    @Test
+    public void testFastReplaceAsyncSameKeyChain() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+        m.put("1", "0");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        // Continuations usually run on another thread; the second write must
+        // re-enter the transactional lock owned by the first write.
+        Boolean replaced = map.fastReplaceAsync("1", "a")
+                .thenCompose(r -> {
+                    assertThat(r).isTrue();
+                    return map.fastReplaceAsync("1", "b");
+                })
+                .thenCompose(r -> {
+                    assertThat(r).isTrue();
+                    return transaction.commitAsync().thenApply(v -> r);
+                })
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(replaced).isTrue();
+        assertThat(m.get("1")).isEqualTo("b");
+    }
+
+    @Test
+    public void testFastReplaceThenFastPutAsyncMissingKey() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        // Redis does not contain the key. fastReplace locks it, then fastPut on
+        // another thread must re-enter with the same lock-owner thread id.
+        Boolean put = map.fastReplaceAsync("1", "a")
+                .thenCompose(replaced -> {
+                    assertThat(replaced).isFalse();
+                    return map.fastPutAsync("1", "a");
+                })
+                .thenCompose(r -> {
+                    assertThat(r).isTrue();
+                    return transaction.commitAsync().thenApply(v -> r);
+                })
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(put).isTrue();
+        assertThat(m.get("1")).isEqualTo("a");
+    }
+
+    @Test
+    public void testAsyncSameKeyCrossMethodChain() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+        m.put("1", "0");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        String value = map.putAsync("1", "a")
+                .thenCompose(prev -> {
+                    assertThat(prev).isEqualTo("0");
+                    return map.fastReplaceAsync("1", "b");
+                })
+                .thenCompose(replaced -> {
+                    assertThat(replaced).isTrue();
+                    return map.replaceAsync("1", "c");
+                })
+                .thenCompose(prev -> {
+                    assertThat(prev).isEqualTo("b");
+                    return map.fastPutAsync("1", "d").thenApply(r -> prev);
+                })
+                .thenCompose(prev -> transaction.commitAsync().thenApply(v -> "d"))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(value).isEqualTo("d");
+        assertThat(m.get("1")).isEqualTo("d");
+    }
+
+    @Test
+    public void testPutThenPutAllAsyncSharedKey() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+        m.put("1", "0");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        Map<String, String> entries = new HashMap<>();
+        entries.put("1", "b");
+        entries.put("2", "c");
+
+        // putAll must re-enter the lock taken by put on key "1" using the stored owner id.
+        map.putAsync("1", "a")
+                .thenCompose(prev -> {
+                    assertThat(prev).isEqualTo("0");
+                    return map.putAllAsync(entries);
+                })
+                .thenCompose(v -> transaction.commitAsync())
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(m.get("1")).isEqualTo("b");
+        assertThat(m.get("2")).isEqualTo("c");
+    }
+
+    @Test
+    public void testFastReplaceMissingThenFastRemoveAsync() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        // Failed fastReplace still buffers a lock-owning operation. fastRemove must
+        // re-enter that lock and must not unlock it early just because Redis misses the key.
+        Long removed = map.fastReplaceAsync("1", "a")
+                .thenCompose(replaced -> {
+                    assertThat(replaced).isFalse();
+                    return map.fastRemoveAsync("1", "2");
+                })
+                .thenCompose(count -> {
+                    assertThat(count).isEqualTo(0L);
+                    return transaction.commitAsync().thenApply(v -> count);
+                })
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(removed).isEqualTo(0L);
+        assertThat(m.get("1")).isNull();
+        assertThat(m.get("2")).isNull();
+    }
+
+    @Test
+    public void testPutThenExpireAsyncSharedLockOwner() throws ExecutionException, InterruptedException, TimeoutException {
+        RMap<String, String> m = getMap();
+        m.put("1", "0");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RMap<String, String> map = getTransactionalMap(transaction);
+
+        map.putAsync("1", "a")
+                .thenCompose(prev -> {
+                    assertThat(prev).isEqualTo("0");
+                    return map.expireAsync(1, TimeUnit.HOURS);
+                })
+                .thenCompose(expired -> {
+                    assertThat(expired).isTrue();
+                    return transaction.commitAsync();
+                })
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        assertThat(m.get("1")).isEqualTo("a");
+        assertThat(m.remainTimeToLive()).isGreaterThan(0);
     }
     
     @Test

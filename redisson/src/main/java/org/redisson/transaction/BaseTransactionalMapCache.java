@@ -41,23 +41,23 @@ public class BaseTransactionalMapCache<K, V> extends BaseTransactionalMap<K, V> 
     }
     
     public RFuture<V> putIfAbsentAsync(K key, V value, long ttl, TimeUnit ttlUnit, long maxIdleTime, TimeUnit maxIdleUnit) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return putIfAbsentOperationAsync(key, value, new MapCachePutIfAbsentOperation(map, key, value, ttl, ttlUnit, maxIdleTime, maxIdleUnit, transactionId, threadId));
     }
     
     public RFuture<Boolean> fastPutOperationAsync(K key, V value, long ttl, TimeUnit ttlUnit, long maxIdleTime, TimeUnit maxIdleUnit) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return fastPutOperationAsync(key, value, new MapCacheFastPutOperation(map, key, value, ttl, ttlUnit, maxIdleTime, maxIdleUnit, transactionId, threadId));
     }
     
     public RFuture<V> putOperationAsync(K key, V value, long ttlTimeout, long maxIdleTimeout, long maxIdleDelta, long ttlTimeoutDelta) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return putOperationAsync(key, value, new MapCachePutOperation(map, key, value,
                 ttlTimeoutDelta, TimeUnit.MILLISECONDS, maxIdleDelta, TimeUnit.MILLISECONDS, transactionId, threadId));
     }
     
     public RFuture<Boolean> fastPutIfAbsentAsync(K key, V value, long ttl, TimeUnit ttlUnit, long maxIdleTime, TimeUnit maxIdleUnit) {
-        long threadId = Thread.currentThread().getId();
+        long threadId = getOrCreateLockThreadId(key);
         return fastPutIfAbsentOperationAsync(key, value, new MapCacheFastPutIfAbsentOperation(map, key, value, 
                 ttl, ttlUnit, maxIdleTime, maxIdleUnit, transactionId, threadId));
     }
