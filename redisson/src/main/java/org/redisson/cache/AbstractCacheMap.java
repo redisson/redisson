@@ -539,8 +539,7 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
     public boolean remove(Object key, Object value) {
         AtomicBoolean result = new AtomicBoolean();
         map.computeIfPresent((K) key, (k, entry) -> {
-            if (entry.getValue().equals(value)
-                    && !isValueExpired(entry)) {
+            if (!isValueExpired(entry) && entry.getValue().equals(value)) {
                 onValueRemove(entry);
                 result.set(true);
                 return null;
@@ -554,8 +553,7 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
     public boolean replace(K key, V oldValue, V newValue) {
         AtomicBoolean result = new AtomicBoolean();
         map.computeIfPresent(key, (k, entry) -> {
-            if (entry.getValue().equals(oldValue)
-                    && !isValueExpired(entry)) {
+            if (!isValueExpired(entry) && entry.getValue().equals(oldValue)) {
                 onValueRemove(entry);
                 result.set(true);
                 CachedValue<K, V> newEntry = create(key, newValue, timeToLiveInMillis, maxIdleInMillis);
