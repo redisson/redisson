@@ -282,6 +282,11 @@ public class RedissonTransactionalBucket<V> extends RedissonBucket<V> {
     }
     
     @Override
+    public RFuture<V> getAndSetAsync(V value, Duration duration) {
+        return getAndSetAsync(value, duration.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    @Override
     public RFuture<V> getAndSetAsync(V value) {
         return getAndSet(value, new BucketGetAndSetOperation<V>(getName(), getLockName(), getCodec(), value, transactionId));
     }
@@ -402,6 +407,29 @@ public class RedissonTransactionalBucket<V> extends RedissonBucket<V> {
                 return false;
             });
         });
+    }
+
+    @Override
+    public RFuture<Boolean> setIfExistsAsync(V value, Duration duration) {
+        return setIfExistsAsync(value, duration.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public RFuture<Boolean> setIfExistsAsync(V value, long timeToLive, TimeUnit timeUnit) {
+        if (value == null) {
+            throw new IllegalArgumentException("Value can't be null");
+        }
+
+        checkState();
+        long currentThreadId = Thread.currentThread().getId();
+        return executeLocked(() -> isExistsAsync().thenApply(res -> {
+            operations.add(new BucketSetIfExistsOperation<V>(getName(), getLockName(), getCodec(), value, timeToLive, timeUnit, transactionId, currentThreadId));
+            if (res) {
+                hasExpiration = true;
+                state = value;
+            }
+            return res;
+        }));
     }
 
     private boolean isEquals(Object value, Object oldValue) {

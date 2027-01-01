@@ -239,5 +239,102 @@ public class RedissonTransactionalBucketTest extends RedisDockerTest {
 
         assertThat(b.get()).isNull();
     }
-    
+
+    @Test
+    public void testGetAndSetDuration() {
+        RBucket<String> b = redisson.getBucket("test");
+        b.set("123");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RBucket<String> bucket = transaction.getBucket("test");
+        assertThat(bucket.getAndSet("0", Duration.ofMinutes(1))).isEqualTo("123");
+        assertThat(bucket.get()).isEqualTo("0");
+        assertThat(bucket.getAndSet("324", Duration.ofMinutes(5))).isEqualTo("0");
+        assertThat(b.get()).isEqualTo("123");
+        assertThat(b.remainTimeToLive()).isEqualTo(-1);
+
+        transaction.commit();
+
+        redisson.getKeys().deleteByPattern("*redisson_unlock_latch*");
+        assertThat(redisson.getKeys().count()).isEqualTo(1);
+        assertThat(b.get()).isEqualTo("324");
+        assertThat(b.remainTimeToLive()).isBetween(Duration.ofMinutes(4).toMillis(), Duration.ofMinutes(5).toMillis());
+    }
+
+    @Test
+    public void testGetAndSetDurationRollback() {
+        RBucket<String> b = redisson.getBucket("test");
+        b.set("123");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RBucket<String> bucket = transaction.getBucket("test");
+        assertThat(bucket.getAndSet("0", Duration.ofMinutes(5))).isEqualTo("123");
+        transaction.rollback();
+
+        redisson.getKeys().deleteByPattern("*redisson_unlock_latch*");
+        assertThat(redisson.getKeys().count()).isEqualTo(1);
+        assertThat(b.get()).isEqualTo("123");
+        assertThat(b.remainTimeToLive()).isEqualTo(-1);
+    }
+
+    @Test
+    public void testSetIfExistsDuration() {
+        RBucket<String> b = redisson.getBucket("test");
+        b.set("123");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RBucket<String> bucket = transaction.getBucket("test");
+        assertThat(bucket.setIfExists("0", 1, TimeUnit.MINUTES)).isTrue();
+        assertThat(bucket.get()).isEqualTo("0");
+        assertThat(bucket.setIfExists("324", Duration.ofMinutes(5))).isTrue();
+        assertThat(bucket.get()).isEqualTo("324");
+        assertThat(b.get()).isEqualTo("123");
+        assertThat(b.remainTimeToLive()).isEqualTo(-1);
+
+        transaction.commit();
+
+        redisson.getKeys().deleteByPattern("*redisson_unlock_latch*");
+        assertThat(redisson.getKeys().count()).isEqualTo(1);
+        assertThat(b.get()).isEqualTo("324");
+        assertThat(b.remainTimeToLive()).isBetween(Duration.ofMinutes(4).toMillis(), Duration.ofMinutes(5).toMillis());
+    }
+
+    @Test
+    public void testSetIfExistsDurationMissing() {
+        RBucket<String> b = redisson.getBucket("test");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RBucket<String> bucket = transaction.getBucket("test");
+        assertThat(bucket.setIfExists("0", Duration.ofMinutes(1))).isFalse();
+        assertThat(bucket.get()).isNull();
+        bucket.set("1");
+        assertThat(bucket.setIfExists("2", Duration.ofMinutes(1))).isTrue();
+        assertThat(bucket.delete()).isTrue();
+        assertThat(bucket.setIfExists("3", Duration.ofMinutes(1))).isFalse();
+        assertThat(bucket.get()).isNull();
+
+        transaction.commit();
+
+        redisson.getKeys().deleteByPattern("*redisson_unlock_latch*");
+        assertThat(redisson.getKeys().count()).isEqualTo(0);
+        assertThat(b.get()).isNull();
+    }
+
+    @Test
+    public void testSetIfExistsDurationRollback() {
+        RBucket<String> b = redisson.getBucket("test");
+        b.set("123");
+
+        RTransaction transaction = redisson.createTransaction(TransactionOptions.defaults());
+        RBucket<String> bucket = transaction.getBucket("test");
+        assertThat(bucket.setIfExists("0", Duration.ofMinutes(1))).isTrue();
+        assertThat(bucket.setIfExists("1", 1, TimeUnit.MINUTES)).isTrue();
+        transaction.rollback();
+
+        redisson.getKeys().deleteByPattern("*redisson_unlock_latch*");
+        assertThat(redisson.getKeys().count()).isEqualTo(1);
+        assertThat(b.get()).isEqualTo("123");
+        assertThat(b.remainTimeToLive()).isEqualTo(-1);
+    }
+
 }
