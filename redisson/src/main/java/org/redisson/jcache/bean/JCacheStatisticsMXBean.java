@@ -151,7 +151,7 @@ public class JCacheStatisticsMXBean implements CacheStatisticsMXBean {
 
     @Override
     public float getAverageRemoveTime() {
-        return get(getCachePuts(), removeTime.get());
+        return get(getCacheRemovals(), removeTime.get());
     }
 
 }
