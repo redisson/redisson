@@ -335,6 +335,20 @@ public class RedissonScoredSortedSetTest extends RedisDockerTest {
     }
 
     @Test
+    public void testPollLastFromAnyCountReturnsHighestScores() {
+        RScoredSortedSet<Integer> queue1 = redisson.getScoredSortedSet("queue:pollany");
+        RScoredSortedSet<Integer> queue2 = redisson.getScoredSortedSet("queue:pollany1");
+        queue1.add(0.1, 1);
+        queue1.add(0.2, 2);
+        queue1.add(0.3, 3);
+        queue2.add(0.4, 4);
+
+        List<Integer> elements = queue1.pollLastFromAny(2, "queue:pollany1");
+        assertThat(elements).containsExactly(3, 2);
+        assertThat(queue1.size()).isEqualTo(1);
+    }
+
+    @Test
     public void testPollLastFromAny() {
         final RScoredSortedSet<Integer> queue1 = redisson.getScoredSortedSet("queue:pollany");
         Executors.newSingleThreadScheduledExecutor().schedule(() -> {
