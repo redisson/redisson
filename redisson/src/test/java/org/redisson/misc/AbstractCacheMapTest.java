@@ -295,6 +295,118 @@ public class AbstractCacheMapTest {
         assertThat(map.entrySet().contains(new AbstractMap.SimpleEntry<>(2, 99))).isFalse();
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void computeIfAbsentReturningNullKeepsLiveEntry(String name, CacheFactory factory) {
+        AbstractCacheMap<Integer, Integer> map = factory.create(1, 0, 0);
+        map.put(1, 10);
+        AtomicInteger removals = new AtomicInteger();
+        map.removalListener(v -> removals.incrementAndGet());
+
+        assertThat(map.computeIfAbsent(2, k -> null)).isNull();
+        assertThat(map.get(1)).isEqualTo(10);
+        assertThat(map.containsKey(2)).isFalse();
+        assertThat(removals).hasValue(0);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void computeIfAbsentThrowingKeepsLiveEntry(String name, CacheFactory factory) {
+        AbstractCacheMap<Integer, Integer> map = factory.create(1, 0, 0);
+        map.put(1, 10);
+        IllegalStateException failure = new IllegalStateException();
+
+        assertThatCode(() -> map.computeIfAbsent(2, k -> {
+            throw failure;
+        })).isSameAs(failure);
+        assertThat(map.get(1)).isEqualTo(10);
+        assertThat(map.containsKey(2)).isFalse();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void computeIfAbsentAdmitsNewEntryWhenFull(String name, CacheFactory factory) {
+        AbstractCacheMap<Integer, Integer> map = factory.create(1, 0, 0);
+        map.put(1, 10);
+        assertThat(map.get(1)).isEqualTo(10);
+
+        assertThat(map.computeIfAbsent(2, k -> 20)).isEqualTo(20);
+        assertThat(map.get(2)).isEqualTo(20);
+        assertThat(map).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void otherLoadsEvictWhileOneRemovalIsBlocked(String name, CacheFactory factory) throws Exception {
+        AbstractCacheMap<Integer, Integer> map = factory.create(4, 0, 0);
+        for (int i = 0; i < 4; i++) {
+            map.put(i, i);
+        }
+        CountDownLatch removing = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        map.removalListener(entry -> {
+            if (entry.getKey() == 0) {
+                removing.countDown();
+                try {
+                    resume.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+        });
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> first = pool.submit(() -> map.computeIfAbsent(4, k -> k));
+            assertThat(removing.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> others = pool.submit(() -> {
+                for (int i = 5; i < 25; i++) {
+                    map.computeIfAbsent(i, k -> k);
+                }
+            });
+            others.get(5, TimeUnit.SECONDS);
+            assertThat(map.size()).isEqualTo(4);
+            resume.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(4);
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void concurrentLoadsTrimToCapacity(String name, CacheFactory factory) throws Exception {
+        AbstractCacheMap<Integer, Integer> map = factory.create(1, 0, 0);
+        map.put(0, 0);
+        int threads = 4;
+        CountDownLatch loading = new CountDownLatch(threads);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<Integer>> results = new ArrayList<>();
+            for (int i = 1; i <= threads; i++) {
+                int key = i;
+                results.add(pool.submit(() -> map.computeIfAbsent(key, k -> {
+                    loading.countDown();
+                    try {
+                        assertThat(loading.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                    return k;
+                })));
+            }
+            for (int i = 0; i < threads; i++) {
+                assertThat(results.get(i).get(10, TimeUnit.SECONDS)).isEqualTo(i + 1);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(map).hasSize(1);
+        assertThat(map.containsKey(0)).isFalse();
+    }
+
     // ------------------------------------------------------------------
     // Defect 4: putIfAbsent never evicts
     // ------------------------------------------------------------------

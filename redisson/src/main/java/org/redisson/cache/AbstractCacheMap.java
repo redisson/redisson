@@ -15,6 +15,8 @@
  */
 package org.redisson.cache;
 
+import org.redisson.misc.WrappedLock;
+
 import java.util.*;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,6 +39,8 @@ import java.util.function.Function;
 public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
 
     final int size;
+    private final WrappedLock admissionLock = new WrappedLock();
+    private int pendingLoads;
     final ConcurrentMap<K, CachedValue<K, V>> map = new ConcurrentHashMap<>();
     private final long timeToLiveInMillis;
     private final long maxIdleInMillis;
@@ -512,14 +516,17 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
     }
 
     private CachedValue<K, V> computeEntryIfAbsent(K key, Function<K, CachedValue<K, V>> factory) {
-        makeRoom(key);
+        if (isFull(key)) {
+            removeExpiredEntries();
+        }
         CachedValue<K, V> current = map.get(key);
         if (current != null && !isValueExpired(current)) {
             return current;
         }
 
+        AtomicBoolean pending = new AtomicBoolean();
         // Recheck under the per-key update in case another thread installed a live entry.
-        return map.compute(key, (k, existing) -> {
+        CachedValue<K, V> loaded = map.compute(key, (k, existing) -> {
             if (existing != null && !isValueExpired(existing)) {
                 return existing;
             }
@@ -528,10 +535,69 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
             if (existing != null) {
                 onValueRemove(existing);
             }
-            if (entry != null) {
+            if (entry != null && existing == null && size > 0) {
+                admissionLock.execute(() -> pendingLoads++);
+                pending.set(true);
+            } else if (entry != null) {
                 onValueCreate(entry);
             }
             return entry;
+        });
+        if (pending.get()) {
+            try {
+                admit(key, loaded);
+            } finally {
+                finishLoad();
+            }
+        }
+        return loaded;
+    }
+
+    private void admit(K key, CachedValue<K, V> loaded) {
+        // Evict outside the map callback, before the new value becomes an LFU candidate.
+        try {
+            if (map.size() > size) {
+                onMapFull();
+            }
+        } finally {
+            map.computeIfPresent(key, (k, entry) -> {
+                if (entry == loaded) {
+                    onValueCreate(entry);
+                }
+                return entry;
+            });
+        }
+    }
+
+    private void finishLoad() {
+        // Loads that found no eviction candidate can now evict registered entries.
+        int current = Integer.MAX_VALUE;
+        try {
+            while (true) {
+                current = reserveEviction(current);
+                if (current == 0) {
+                    return;
+                }
+                // Removal may block on an unrelated map bin. Keep it outside the lock.
+                onMapFull();
+            }
+        } finally {
+            if (current > 0) {
+                // An exception interrupted eviction before the load was released.
+                admissionLock.execute(() -> pendingLoads--);
+            }
+        }
+    }
+
+    private int reserveEviction(int previous) {
+        return admissionLock.execute(() -> {
+            int current = map.size();
+            // Leave one eviction per other pending load and stop if no progress was made.
+            if (current - size < pendingLoads || current >= previous) {
+                pendingLoads--;
+                return 0;
+            }
+            return current;
         });
     }
 
