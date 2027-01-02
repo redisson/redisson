@@ -43,6 +43,28 @@ public class AbstractCacheMapTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("caches")
+    public void conditionalRemoveIgnoresIdleExpiredEntry(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 0, 100);
+        map.put(1, 10);
+        Thread.sleep(200);
+
+        assertThat(map.remove(1, 10)).isFalse();
+        assertThat(map.get(1)).isNull();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void conditionalReplaceIgnoresIdleExpiredEntry(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 0, 100);
+        map.put(1, 10);
+        Thread.sleep(200);
+
+        assertThat(map.replace(1, 10, 20)).isFalse();
+        assertThat(map.get(1)).isNull();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
     public void putIfAbsentReplacesExpiredEntry(String name, CacheFactory factory) throws InterruptedException {
         AbstractCacheMap<Integer, Integer> map = factory.create(10, 100, 0);
         AtomicInteger removals = new AtomicInteger();
