@@ -31,9 +31,9 @@ class BaseMapOptions<T extends ExMapOptions<T, K, V>, K, V> extends BaseOptions<
     private int writeRetryAttempts = 0;
     private MapWriter<K, V> writer;
     private MapWriterAsync<K, V> writerAsync;
-    private int writeBehindBatchSize;
-    private int writeBehindDelay;
-    private WriteMode writeMode;
+    private int writeBehindBatchSize = 50;
+    private int writeBehindDelay = 1000;
+    private WriteMode writeMode = WriteMode.WRITE_THROUGH;
     private long writeRetryInterval;
     private MapLoader<K, V> loader;
     private MapLoaderAsync<K, V> loaderAsync;
