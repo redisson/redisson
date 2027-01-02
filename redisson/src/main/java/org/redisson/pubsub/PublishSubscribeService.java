@@ -33,17 +33,20 @@ import org.redisson.config.ShardedSubscriptionMode;
 import org.redisson.connection.ClientConnectionsEntry;
 import org.redisson.connection.ConnectionManager;
 import org.redisson.connection.MasterSlaveEntry;
+import org.redisson.connection.ServiceManager;
 import org.redisson.misc.AsyncSemaphore;
 import org.redisson.misc.Tuple;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -415,13 +418,17 @@ public class PublishSubscribeService {
         return subscribe(PubSubType.SSUBSCRIBE, codec, new ArrayList<>(channelNames), entry, null, listeners);
     }
 
+    private void withChannelLocks(List<ChannelName> channelNames, Consumer<AsyncSemaphore> action) {
+        Tuple<AsyncSemaphore, Set<AsyncSemaphore>> locks = acquire(channelNames);
+        AsyncSemaphore lock = locks.getT1();
+        lock.acquire().thenAccept(r -> action.accept(lock));
+        lock.acquire().thenAccept(r -> locks.getT2().forEach(AsyncSemaphore::release));
+    }
+
     private CompletableFuture<PubSubConnectionEntry> subscribe(PubSubType type, Codec codec, List<ChannelName> channelNames,
                                                                MasterSlaveEntry entry, ClientConnectionsEntry clientEntry,
                                                                RedisPubSubListener<?>... listeners) {
         CompletableFuture<PubSubConnectionEntry> promise = new CompletableFuture<>();
-
-        Tuple<AsyncSemaphore, Set<AsyncSemaphore>> locks = acquire(channelNames);
-        AsyncSemaphore lock = locks.getT1();
 
         int timeout = config.getSubscriptionTimeout();
         long start = System.nanoTime();
@@ -430,7 +437,7 @@ public class PublishSubscribeService {
                     "Unable to acquire subscription lock after " + timeout + "ms. " +
                             "Try to increase 'subscriptionTimeout', 'subscriptionsPerConnection', 'subscriptionConnectionPoolSize' parameters."));
         }, timeout, TimeUnit.MILLISECONDS);
-        lock.acquire().thenAccept(r -> {
+        withChannelLocks(channelNames, lock -> {
             if (!lockTimeout.cancel() || promise.isDone()) {
                 lock.release();
                 return;
@@ -439,9 +446,6 @@ public class PublishSubscribeService {
             long newTimeout = timeout - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             subscribeNoTimeout(codec, channelNames, entry, clientEntry, promise, type, lock, new AtomicInteger(), listeners);
             timeout(promise, newTimeout);
-        });
-        lock.acquire().thenAccept(rr -> {
-            locks.getT2().forEach(l -> l.release());
         });
         return promise;
     }
@@ -490,6 +494,11 @@ public class PublishSubscribeService {
     private void trySubscribe(Codec codec, List<ChannelName> channelNames,
                               CompletableFuture<PubSubConnectionEntry> promise, PubSubType type,
                               AsyncSemaphore lock, AtomicInteger attempts, RedisPubSubListener<?>... listeners) {
+        if (promise.isDone()) {
+            lock.release();
+            return;
+        }
+
         ChannelName channelName = channelNames.get(0);
         if (attempts.get() == config.getRetryAttempts()) {
             lock.release();
@@ -577,7 +586,7 @@ public class PublishSubscribeService {
                     }
                     freePubSubLock.release();
 
-                    fe.subscribe(codec, channelNames, promise, type, lock, listeners);
+                    subscribeWithRetry(fe, codec, channelNames, clientEntry, promise, type, lock, attempts, listeners);
                 });
 
             });
@@ -718,9 +727,35 @@ public class PublishSubscribeService {
                     }
                     freePubSubLock.release();
 
-                    entry.subscribe(codec, channelNames, promise, type, lock, listeners);
+                    subscribeWithRetry(entry, codec, channelNames, clientEntry, promise, type, lock, attempts, listeners);
                 });
             });
+        });
+    }
+
+    private void subscribeWithRetry(PubSubConnectionEntry entry, Codec codec, List<ChannelName> channelNames,
+                                    ClientConnectionsEntry clientEntry, CompletableFuture<PubSubConnectionEntry> promise,
+                                    PubSubType type, AsyncSemaphore lock, AtomicInteger attempts, RedisPubSubListener<?>[] listeners) {
+        entry.subscribe(codec, channelNames, promise, type, lock, listeners, e -> {
+            ServiceManager serviceManager = connectionManager.getServiceManager();
+            Throwable cause = e instanceof CompletionException ? e.getCause() : e;
+            boolean writeFailed = cause instanceof WriteRedisConnectionException || cause instanceof ClosedChannelException;
+            // trySubscribe resolves by slot, so it can't retry a subscription pinned to a specific client.
+            if (!writeFailed || clientEntry != null || attempts.get() >= config.getRetryAttempts()
+                    || serviceManager.isShuttingDown()) {
+                promise.completeExceptionally(e);
+                return;
+            }
+
+            Duration delay = config.getRetryDelay().calcDelay(attempts.get());
+            serviceManager.newTimeout(t -> {
+                if (promise.isDone() || serviceManager.isShuttingDown()) {
+                    promise.completeExceptionally(e);
+                    return;
+                }
+                withChannelLocks(channelNames, retryLock ->
+                        trySubscribe(codec, channelNames, promise, type, retryLock, attempts, listeners));
+            }, delay.toMillis(), TimeUnit.MILLISECONDS);
         });
     }
 
