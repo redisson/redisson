@@ -6,26 +6,35 @@ import org.awaitility.Awaitility;
 import org.awaitility.Durations;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.redisson.api.RFuture;
 import org.redisson.api.RLocalCachedMap;
 import org.redisson.api.RMap;
 import org.redisson.api.RTransaction;
 import org.redisson.api.TransactionOptions;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.listener.LocalCacheInvalidateListener;
+import org.redisson.api.listener.LocalCacheUpdateListener;
 import org.redisson.api.map.MapLoader;
 import org.redisson.api.map.WriteMode;
 import org.redisson.api.options.LocalCachedMapOptions;
 import org.redisson.api.options.LocalCachedMapOptions.EvictionPolicy;
 import org.redisson.api.options.LocalCachedMapOptions.ReconnectionStrategy;
 import org.redisson.api.options.LocalCachedMapOptions.SyncStrategy;
+import org.redisson.cache.LocalCachedMessageCodec;
+import org.redisson.client.ChannelName;
 import org.redisson.client.RedisClient;
 import org.redisson.client.RedisClientConfig;
 import org.redisson.client.RedisConnection;
+import org.redisson.client.RedisPubSubConnection;
+import org.redisson.client.RedisResponseTimeoutException;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.DoubleCodec;
 import org.redisson.client.codec.IntegerCodec;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.client.protocol.RedisCommands;
+import org.redisson.client.protocol.pubsub.PubSubType;
 import org.redisson.codec.CompositeCodec;
 import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.codec.TypedJsonJacksonCodec;
@@ -35,6 +44,7 @@ import org.redisson.config.NameMapper;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -547,7 +557,7 @@ public class RedissonLocalCachedMapTest extends BaseMapTest {
 
     @Test
     public void testPutAllSyncUpdate() {
-        RLocalCachedMap<Object, Object> rLocalCachedMap1 = redisson.getLocalCachedMap(LocalCachedMapOptions.name("test")
+        RLocalCachedMap<Object, Object> rLocalCachedMap1 = redisson.getLocalCachedMap(LocalCachedMapOptions.name("putAllSyncUpdate")
                 .evictionPolicy(EvictionPolicy.NONE)
                 .cacheSize(0)
                 .syncStrategy(SyncStrategy.UPDATE)
@@ -555,7 +565,11 @@ public class RedissonLocalCachedMapTest extends BaseMapTest {
                 .writeMode(WriteMode.WRITE_BEHIND));
         Map<String, String> map = new HashMap<>();
         map.put("test", "123");
-        rLocalCachedMap1.putAll(map);
+        try {
+            rLocalCachedMap1.putAll(map);
+        } finally {
+            rLocalCachedMap1.destroy();
+        }
     }
 
     @Test
@@ -952,6 +966,267 @@ public class RedissonLocalCachedMapTest extends BaseMapTest {
             map2.put("key" + i, "value" + i);
             String cachedValue = map2.get("key" + i);
             assertThat(cachedValue).isEqualTo("value" + i);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ReconnectionStrategy.class, names = {"CLEAR", "LOAD"})
+    public void testAddAndGetUpdatesOtherLocalCaches(ReconnectionStrategy strategy) throws Exception {
+        Codec codec = new CompositeCodec(redisson.getConfig().getCodec(), DoubleCodec.INSTANCE);
+        LocalCachedMapOptions<String, Double> options = LocalCachedMapOptions.<String, Double>name("increments")
+                .codec(codec).syncStrategy(SyncStrategy.UPDATE).reconnectionStrategy(strategy);
+        RLocalCachedMap<String, Double> writer = redisson.getLocalCachedMap(options);
+        RLocalCachedMap<String, Double> reader = redisson.getLocalCachedMap(options);
+        try {
+            Map<String, Double> cached = reader.getCachedMap();
+            assertThat(writer.addAndGetAsync("count", 12.5).get(5, TimeUnit.SECONDS)).isEqualTo(12.5);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(cached.get("count")).isEqualTo(12.5));
+
+            assertThat(writer.addAndGet("count", -13.75)).isEqualTo(-1.25);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(cached.get("count")).isEqualTo(-1.25));
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(writer.getCachedMap().get("count")).isEqualTo(-1.25));
+            assertThat(redisson.getMap("increments", codec).get("count")).isEqualTo(-1.25);
+        } finally {
+            reader.destroy();
+            writer.destroy();
+        }
+    }
+
+    @Test
+    public void testAddAndGetWithDelayedUpdates() throws InterruptedException {
+        Codec codec = new CompositeCodec(StringCodec.INSTANCE, IntegerCodec.INSTANCE);
+        LocalCachedMapOptions<String, Integer> options = LocalCachedMapOptions.<String, Integer>name("increments")
+                .codec(codec).syncStrategy(SyncStrategy.UPDATE);
+        RLocalCachedMap<String, Integer> first = redisson.getLocalCachedMap(options);
+        RLocalCachedMap<String, Integer> second = redisson.getLocalCachedMap(options);
+        CountDownLatch[] paused = {new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
+        CountDownLatch[] resume = {new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
+        try {
+            first.addListener((LocalCacheUpdateListener<String, Integer>) (key, value) -> {
+                if ("pause".equals(key)) {
+                    paused[value].countDown();
+                    try {
+                        resume[value].await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+
+            // Delay pub/sub on the first map without delaying its command replies.
+            second.put("pause", 0);
+            assertThat(paused[0].await(5, TimeUnit.SECONDS)).isTrue();
+            second.addAndGet("deleted", 1);
+            first.delete();
+            first.put("count", 4);
+            assertThat(second.addAndGet("count", 1)).isEqualTo(5);
+            second.put("pause", 1);
+            assertThat(first.addAndGet("count", 1)).isEqualTo(6);
+            // A read-through here could return a stale replica value.
+            Integer immediate = first.getCachedMap().get("count");
+            assertThat(first.get("count")).isEqualTo(6);
+
+            second.addAndGet("replaced", 1);
+            first.put("replaced", 42);
+            second.addAndGet("removed", 1);
+            first.remove("removed");
+            first.addAndGet("own", 1);
+            first.addAndGet("ownRemoved", 1);
+            second.put("pause", 2);
+            first.put("own", 9);
+            first.remove("ownRemoved");
+            second.put("barrier", 1);
+            assertThat(first.getCachedMap()).doesNotContainKey("barrier");
+            resume[0].countDown();
+
+            // The peer's 5 has arrived, but our own 6 has not.
+            assertThat(paused[1].await(5, TimeUnit.SECONDS)).isTrue();
+            Integer afterPeer = first.getCachedMap().get("count");
+            resume[1].countDown();
+
+            // Our increments have arrived, but the subsequent put and remove have not.
+            assertThat(paused[2].await(5, TimeUnit.SECONDS)).isTrue();
+            Assertions.assertAll(
+                    () -> assertThat(immediate).isEqualTo(6),
+                    () -> assertThat(afterPeer).isEqualTo(6),
+                    () -> assertThat(first.getCachedMap().get("own")).isEqualTo(9),
+                    () -> assertThat(first.getCachedMap()).doesNotContainKey("ownRemoved"));
+            resume[2].countDown();
+
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(first.getCachedMap().get("barrier")).isEqualTo(1));
+            assertThat(redisson.getMap("increments", codec).get("count")).isEqualTo(6);
+            assertThat(first.get("count")).isEqualTo(6);
+            assertThat(first.get("replaced")).isEqualTo(42);
+            assertThat(first.get("removed")).isNull();
+            assertThat(first.get("own")).isEqualTo(9);
+            assertThat(first.get("ownRemoved")).isNull();
+            assertThat(first.get("deleted")).isNull();
+        } finally {
+            for (CountDownLatch latch : resume) {
+                latch.countDown();
+            }
+            second.destroy();
+            first.destroy();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(SyncStrategy.class)
+    public void testAddAndGetResponseTimeout(SyncStrategy strategy) throws Exception {
+        Config config = createConfig();
+        config.useSingleServer().setTimeout(500).setRetryAttempts(0);
+        RedissonClient client = Redisson.create(config);
+        Codec codec = new CompositeCodec(StringCodec.INSTANCE, IntegerCodec.INSTANCE);
+        try {
+            RLocalCachedMap<String, Integer> map = client.getLocalCachedMap(LocalCachedMapOptions
+                    .<String, Integer>name("timeout").codec(codec).syncStrategy(strategy).useObjectAsCacheKey(true));
+            RMap<String, Integer> remote = redisson.getMap("timeout", codec);
+            remote.put("count", 10);
+            assertThat(map.get("count")).isEqualTo(10);
+            assertThat(map.getCachedMap().get("count")).isEqualTo(10);
+            CONTAINER.execInContainer("redis-cli", "CLIENT", "PAUSE", "5000", "WRITE");
+            try {
+                Assertions.assertThrows(RedisResponseTimeoutException.class, () -> map.addAndGet("count", 1));
+                assertThat(map.getCachedMap()).doesNotContainKey("count");
+            } finally {
+                CONTAINER.execInContainer("redis-cli", "CLIENT", "UNPAUSE");
+            }
+            // The timed-out command can still execute. Read independently before checking the local map.
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(remote.get("count")).isEqualTo(11));
+            assertThat(map.get("count")).isEqualTo(11);
+        } finally {
+            client.shutdown(0, 5, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ReconnectionStrategy.class)
+    public void testAddAndGetDuringResubscription(ReconnectionStrategy strategy) throws Exception {
+        Config config = createConfig();
+        config.useSingleServer().setConnectionMinimumIdleSize(1).setConnectionPoolSize(1).setTimeout(15000);
+        RedissonClient client = Redisson.create(config);
+        Codec codec = new CompositeCodec(StringCodec.INSTANCE, IntegerCodec.INSTANCE);
+        LocalCachedMapOptions<String, Integer> options = LocalCachedMapOptions.<String, Integer>name("reconnect")
+                .codec(codec).syncStrategy(SyncStrategy.UPDATE).reconnectionStrategy(strategy);
+        RLocalCachedMap<String, Integer> peer = redisson.getLocalCachedMap(options);
+        try {
+            redisson.getMap("reconnect", codec).put("running", 10);
+            RLocalCachedMap<String, Integer> map = client.getLocalCachedMap(options);
+            assertThat(map.get("running")).isEqualTo(10);
+
+            // Drop the subscription while leaving the command connection available.
+            String topic = RedissonObject.suffixName(map.getName(), RedissonLocalCachedMap.TOPIC_SUFFIX);
+            ChannelName channel = new ChannelName(topic);
+            var manager = ((Redisson) client).getCommandExecutor().getConnectionManager();
+            RedisPubSubConnection subscription = manager.getSubscribeService()
+                    .subscribe(LocalCachedMessageCodec.INSTANCE, channel).get(5, TimeUnit.SECONDS).get(0).getConnection();
+            subscription.unsubscribe(PubSubType.UNSUBSCRIBE, channel);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS).until(() -> redisson.getTopic(topic).countSubscribers() == 1);
+            assertThat(map.addAndGet("lost", 1)).isEqualTo(1);
+            assertThat(map.addAndGet("mixed", 1)).isEqualTo(1);
+
+            // Hold the only command connection through resubscription. For "mixed" both
+            // a missing publication and a still queued command belong to the same key.
+            var entry = manager.getEntrySet().iterator().next();
+            RedisConnection connection = entry.connectionWriteOp(RedisCommands.CLIENT_TRACKING).get(5, TimeUnit.SECONDS);
+            RFuture<Integer> running;
+            RFuture<Integer> mixed;
+            try {
+                running = map.addAndGetAsync("running", 1);
+                mixed = map.addAndGetAsync("mixed", 1);
+                subscription.subscribe(LocalCachedMessageCodec.INSTANCE, channel);
+                Awaitility.await().atMost(Durations.FIVE_SECONDS).until(() -> redisson.getTopic(topic).countSubscribers() == 2);
+                peer.put("ready", 1);
+                Awaitility.await().atMost(Durations.FIVE_SECONDS).until(() -> map.getCachedMap().containsKey("ready"));
+                assertThat(running.isDone()).isFalse();
+                assertThat(mixed.isDone()).isFalse();
+            } finally {
+                entry.releaseWrite(connection);
+            }
+            assertThat(running.get(5, TimeUnit.SECONDS)).isEqualTo(11);
+            assertThat(mixed.get(5, TimeUnit.SECONDS)).isEqualTo(2);
+            assertThat(map.getCachedMap().get("running")).isEqualTo(11);
+            assertThat(map.getCachedMap().get("mixed")).isEqualTo(2);
+            map.put("lost", 5);
+            peer.put("lost", 7);
+            peer.put("mixed", 12);
+            peer.put("barrier", 1);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS).until(() -> map.getCachedMap().containsKey("barrier"));
+            assertThat(map.getCachedMap().get("lost")).isEqualTo(7);
+            assertThat(map.getCachedMap().get("mixed")).isEqualTo(12);
+            assertThat(map.get("running")).isEqualTo(11);
+        } finally {
+            peer.destroy();
+            client.shutdown(0, 5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void testAddAndGetWithExpiredPublication() throws InterruptedException {
+        Config config = new Config();
+        config.useSingleServer().setTimeout(1000).setAddress(redisson.getConfig().useSingleServer().getAddress());
+        RedissonClient client = Redisson.create(config);
+        LocalCachedMapOptions<String, Integer> options = LocalCachedMapOptions.<String, Integer>name("lateIncrement")
+                .codec(new CompositeCodec(StringCodec.INSTANCE, IntegerCodec.INSTANCE))
+                .useObjectAsCacheKey(true).syncStrategy(SyncStrategy.UPDATE);
+        RLocalCachedMap<String, Integer> first = client.getLocalCachedMap(options);
+        RLocalCachedMap<String, Integer> second = redisson.getLocalCachedMap(options);
+        CountDownLatch paused = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        try {
+            first.addListener((LocalCacheUpdateListener<String, Integer>) (key, value) -> {
+                if ("pause".equals(key)) {
+                    paused.countDown();
+                    try {
+                        resume.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+            second.put("pause", 1);
+            assertThat(paused.await(5, TimeUnit.SECONDS)).isTrue();
+            second.addAndGet("count", 5);
+            first.addAndGet("count", 1);
+            assertThat(first.getCachedMap().get("count")).isEqualTo(6);
+            // The command succeeded, but no publication arrived before the timeout.
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .until(() -> !first.getCachedMap().containsKey("count"));
+            second.put("barrier", 1);
+            resume.countDown();
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .until(() -> first.getCachedMap().containsKey("barrier"));
+            assertThat(first.get("count")).isEqualTo(6);
+        } finally {
+            resume.countDown();
+            first.destroy();
+            second.destroy();
+            client.shutdown();
+        }
+    }
+
+    @Test
+    public void testAddAndGetInvalidatesOtherLocalCaches() {
+        LocalCachedMapOptions<String, Integer> options = LocalCachedMapOptions.<String, Integer>name("increments")
+                .codec(new CompositeCodec(StringCodec.INSTANCE, IntegerCodec.INSTANCE))
+                .syncStrategy(SyncStrategy.INVALIDATE);
+        RLocalCachedMap<String, Integer> writer = redisson.getLocalCachedMap(options);
+        RLocalCachedMap<String, Integer> reader = redisson.getLocalCachedMap(options);
+        try {
+            reader.put("count", 10);
+            assertThat(reader.getCachedMap().get("count")).isEqualTo(10);
+            assertThat(writer.addAndGet("count", 2)).isEqualTo(12);
+            Awaitility.await().atMost(Durations.FIVE_SECONDS)
+                    .untilAsserted(() -> assertThat(reader.getCachedMap()).doesNotContainKey("count"));
+            assertThat(reader.get("count")).isEqualTo(12);
+        } finally {
+            reader.destroy();
+            writer.destroy();
         }
     }
 

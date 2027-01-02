@@ -16,12 +16,14 @@
 package org.redisson;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.util.Timeout;
 import org.redisson.api.*;
 import org.redisson.api.LocalCachedMapOptions.ReconnectionStrategy;
 import org.redisson.api.LocalCachedMapOptions.SyncStrategy;
 import org.redisson.api.listener.LocalCacheInvalidateListener;
 import org.redisson.api.listener.LocalCacheUpdateListener;
 import org.redisson.cache.*;
+import org.redisson.client.RedisResponseTimeoutException;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.LongCodec;
 import org.redisson.client.codec.StringCodec;
@@ -38,8 +40,10 @@ import org.redisson.misc.CompletableFutureWrapper;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements RLocalCachedMap<K, V> {
 
@@ -51,6 +55,15 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     private static final RedisCommand<Set<Object>> ALL_VALUES = new RedisCommand<Set<Object>>("EVAL", new MapValueDecoder(new ObjectSetReplayDecoder<Object>()));
     private static final RedisCommand<Set<Entry<Object, Object>>> ALL_ENTRIES = new RedisCommand<>("EVAL", new ObjectMapEntryReplayDecoder());
     private static final RedisCommand<Map<Object, Object>> ALL_MAP = new RedisCommand<Map<Object, Object>>("EVAL", new ObjectMapReplayDecoder());
+
+    // Only increments whose command reply and ordered publication have not yet met.
+    private static final class PendingIncrements {
+        final Set<Long> commands = new HashSet<>();
+        final Map<Long, Timeout> replies = new HashMap<>();
+        CacheValue lastReply;
+    }
+
+    private final ConcurrentMap<CacheKey, PendingIncrements> increments = new ConcurrentHashMap<>();
     
     private long cacheUpdateLogTime = TimeUnit.MINUTES.toMillis(10);
     private byte[] instanceId;
@@ -88,16 +101,31 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
 
             @Override
             protected CacheValue updateCache(ByteBuf keyBuf, ByteBuf valueBuf) throws IOException {
+                return updateCache(keyBuf, valueBuf, null);
+            }
+
+            @Override
+            protected CacheValue updateCache(ByteBuf keyBuf, ByteBuf valueBuf, byte[] id) throws IOException {
                 CacheKey cacheKey = localCacheView.toCacheKey(keyBuf);
                 Object key = codec.getMapKeyDecoder().decode(keyBuf, null);
                 Object value = codec.getMapValueDecoder().decode(valueBuf, null);
-                cachePut(cacheKey, key, value);
-                return new CacheValue(key, value);
+                if (id != null && storeMode == LocalCachedMapOptions.StoreMode.LOCALCACHE_REDIS) {
+                    return applyUpdate(cacheKey, key, value, id);
+                }
+                CacheValue update = new CacheValue(key, value, true);
+                cachePut(cacheKey, update);
+                return update;
+            }
+
+            @Override
+            protected void onSubscribe() {
+                clearPendingIncrements(false);
+                super.onSubscribe();
             }
 
         };
-        listener.add(cache, cacheKeyMap);
         instanceId = listener.getInstanceId();
+        listener.add(cache, cacheKeyMap);
         publishCommand = listener.getPublishCommand();
 
         if (options.getSyncStrategy() != SyncStrategy.NONE) {
@@ -131,20 +159,30 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     }
 
     private CacheValue cachePut(CacheKey cacheKey, Object key, Object value) {
+        return cachePut(cacheKey, new CacheValue(key, value));
+    }
+
+    private CacheValue cachePut(CacheKey cacheKey, CacheValue newValue) {
         if (listener.isDisabled(cacheKey)) {
             return null;
         }
 
-        CacheValue newValue = new CacheValue(key, value);
         CacheValue oldValue = cache.put(cacheKey, newValue);
+        notifyCachePut(cacheKey, newValue, oldValue);
+        return oldValue;
+    }
+
+    private void notifyCachePut(CacheKey cacheKey, CacheValue newValue, CacheValue oldValue) {
+        Object key = newValue.getKey();
         Object oldV = null;
         if (oldValue != null) {
             oldV = oldValue.getValue();
         }
         listener.notifyInvalidate(new CacheValue(key, oldV));
-        listener.notifyUpdate(newValue);
+        if (!newValue.isFromUpdate()) {
+            listener.notifyUpdate(newValue);
+        }
         localCacheView.putCacheKey(key, cacheKey);
-        return oldValue;
     }
 
     private CacheValue cachePutIfAbsent(CacheKey cacheKey, Object key, Object value) {
@@ -404,6 +442,7 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
     @Override
     public void destroy() {
         super.destroy();
+        clearPendingIncrements(true);
         cache.clear();
         if (isUseObjectAsCacheKey) {
             cacheKeyMap.clear();
@@ -809,33 +848,206 @@ public class RedissonLocalCachedMap<K, V> extends RedissonMap<K, V> implements R
         return new CompletableFutureWrapper<>(f);
     }
 
+    private void clearPendingIncrements(boolean destroy) {
+        increments.forEach((key, state) -> increments.computeIfPresent(key, (k, pending) -> {
+            pending.replies.values().forEach(Timeout::cancel);
+            if (destroy) {
+                return null;
+            }
+            // A new subscription cannot deliver the missing publications. Commands without
+            // a reply may still execute, so keep matching their replies and publications.
+            pending.commands.removeAll(pending.replies.keySet());
+            pending.replies.clear();
+            pending.lastReply = null;
+            if (pending.commands.isEmpty()) {
+                return null;
+            }
+            return pending;
+        }));
+    }
+
+    private void discardIncrement(CacheKey key, long id) {
+        AtomicReference<CacheValue> expired = new AtomicReference<>();
+        increments.computeIfPresent(key, (k, pending) -> {
+            pending.commands.remove(id);
+            if (pending.replies.remove(id) != null && pending.replies.isEmpty()) {
+                // We may have missed our publication and skipped later updates.
+                expired.set(pending.lastReply);
+                pending.lastReply = null;
+            }
+            if (pending.commands.isEmpty()) {
+                return null;
+            }
+            return pending;
+        });
+        if (expired.get() != null) {
+            listener.invalidate(key, expired.get());
+        }
+    }
+
+    private void applyReply(CacheKey key, long id, CacheValue value) {
+        AtomicReference<Runnable> notification = new AtomicReference<>();
+        increments.computeIfPresent(key, (k, pending) -> {
+            if (!pending.commands.contains(id)) {
+                // Our publication arrived first. A newer update may already be cached.
+                return pending;
+            }
+            // Bound the wait for a missing publication starting at the reply, not
+            // while the command may still be waiting for a Redis connection.
+            Timeout timeout = getServiceManager().newTimeout(t -> discardIncrement(k, id),
+                    getServiceManager().getConfig().getTimeout(), TimeUnit.MILLISECONDS);
+            pending.replies.put(id, timeout);
+            pending.lastReply = value;
+            if (!listener.isDisabled(key)) {
+                CacheValue old = cache.put(key, value);
+                notification.set(() -> notifyCachePut(key, value, old));
+            }
+            return pending;
+        });
+        if (notification.get() != null) {
+            notification.get().run();
+        }
+    }
+
+    private CacheValue applyUpdate(CacheKey key, Object mapKey, Object value, byte[] sender) {
+        ByteBuffer buffer = ByteBuffer.wrap(sender);
+        boolean own = buffer.getLong() == ByteBuffer.wrap(instanceId).getLong();
+        long id = buffer.getLong();
+        CacheValue update = new CacheValue(mapKey, value, true);
+        AtomicReference<Runnable> notification = new AtomicReference<>();
+        AtomicReference<CacheValue> obsolete = new AtomicReference<>();
+        increments.compute(key, (k, pending) -> {
+            if (own && (pending == null || !pending.commands.remove(id))) {
+                // A timed-out publication may follow older updates from other writers.
+                CacheValue current = cache.get(key);
+                if (current != null && current.isFromUpdate()) {
+                    obsolete.set(current);
+                }
+                return pending;
+            }
+            Timeout reply = null;
+            if (own) {
+                reply = pending.replies.remove(id);
+                if (reply != null) {
+                    reply.cancel();
+                }
+            }
+            // While a reply is ahead of this ordered stream, the publication is older.
+            if (pending != null && !pending.replies.isEmpty()) {
+                return pending;
+            }
+            if (reply != null) {
+                // Concurrent replies can arrive out of order. Only correct the last
+                // reply if it has not since been replaced or removed locally.
+                CacheValue current = pending.lastReply;
+                if (!Objects.equals(current.getValue(), value) && cache.get(key) == current) {
+                    cache.computeIfPresent(key, (ignored, cached) -> {
+                        if (cached != current) {
+                            return cached;
+                        }
+                        notification.set(() -> notifyCachePut(key, update, current));
+                        return update;
+                    });
+                }
+                pending.lastReply = null;
+            } else if (!listener.isDisabled(key)) {
+                CacheValue old = cache.put(key, update);
+                notification.set(() -> notifyCachePut(key, update, old));
+            }
+            if (pending != null && pending.commands.isEmpty()) {
+                return null;
+            }
+            return pending;
+        });
+        if (obsolete.get() != null) {
+            listener.invalidate(key, obsolete.get());
+        }
+        if (notification.get() == null) {
+            return null;
+        }
+        notification.get().run();
+        return update;
+    }
+
     @Override
     protected RFuture<V> addAndGetOperationAsync(K key, Number value) {
+        String delta = new BigDecimal(value.toString()).toPlainString();
         ByteBuf keyState = encodeMapKey(key);
         CacheKey cacheKey = localCacheView.toCacheKey(keyState);
-        ByteBuf msg = encode(new LocalCachedMapInvalidate(instanceId, cacheKey.getKeyHash()));
+        boolean orderedUpdate = syncStrategy == SyncStrategy.UPDATE
+                && storeMode == LocalCachedMapOptions.StoreMode.LOCALCACHE_REDIS;
+        long requestId = ThreadLocalRandom.current().nextLong();
+        ByteBuf msg;
+        int update = 0;
+        if (syncStrategy == SyncStrategy.UPDATE) {
+            update = 1;
+            byte[] id = instanceId;
+            if (orderedUpdate) {
+                // Keep the existing 16-byte field, identifying both writer and command.
+                id = ByteBuffer.wrap(instanceId.clone()).putLong(Long.BYTES, requestId).array();
+            }
+            // Lua appends the length-prefixed key and the exact HINCRBYFLOAT result.
+            msg = encode(new LocalCachedMapUpdate(id, Collections.emptyList()));
+        } else {
+            msg = encode(new LocalCachedMapInvalidate(instanceId, cacheKey.getKeyHash()));
+        }
         byte[] entryId = generateLogEntryId(cacheKey.getKeyHash());
 
-        RFuture<V> future = commandExecutor.evalWriteAsync(getRawName(), StringCodec.INSTANCE, new RedisCommand<Object>("EVAL", new NumberConvertor(value.getClass())),
-                "local result = redis.call('HINCRBYFLOAT', KEYS[1], ARGV[1], ARGV[2]); "
-              + "if ARGV[3] == '1' then "
-                   + "redis.call(ARGV[7], KEYS[2], ARGV[4]); "
-              + "end;"
-              + "if ARGV[3] == '2' then "
-                   + "redis.call('zadd', KEYS[3], ARGV[5], ARGV[6]);"
-                   + "redis.call(ARGV[7], KEYS[2], ARGV[4]); "
-              + "end;"
-              + "return result; ",
-              Arrays.asList(getRawName(), listener.getInvalidationTopicName(), listener.getUpdatesLogName()),
-              keyState, new BigDecimal(value.toString()).toPlainString(), invalidateEntryOnChange, msg, System.currentTimeMillis(), entryId, publishCommand);
-
-        CompletionStage<V> f = future.thenApply(res -> {
-            if (res != null) {
-                CacheKey cKey = localCacheView.toCacheKey(key);
-                cachePut(cKey, key, res);
+        if (orderedUpdate) {
+            increments.compute(cacheKey, (k, pending) -> {
+                if (pending == null) {
+                    pending = new PendingIncrements();
+                }
+                pending.commands.add(requestId);
+                return pending;
+            });
+        }
+        RFuture<V> future = null;
+        try {
+            future = commandExecutor.evalWriteNoRetryAsync(getRawName(), StringCodec.INSTANCE, new RedisCommand<Object>("EVAL", new NumberConvertor(value.getClass())),
+                    "local result = redis.call('HINCRBYFLOAT', KEYS[1], ARGV[1], ARGV[2]); "
+                  + "if ARGV[3] == '2' then "
+                       + "redis.call('zadd', KEYS[3], ARGV[5], ARGV[6]);"
+                  + "end;"
+                  + "if ARGV[3] ~= '0' then "
+                       + "local msg = ARGV[4]; "
+                       + "if ARGV[8] == '1' then "
+                            + "msg = msg .. struct.pack('>I4c0I4c0', #ARGV[1], ARGV[1], #result, result); "
+                       + "end; "
+                       + "redis.call(ARGV[7], KEYS[2], msg); "
+                  + "end;"
+                  + "return result; ",
+                  Arrays.asList(getRawName(), listener.getInvalidationTopicName(), listener.getUpdatesLogName()),
+                  keyState, delta, invalidateEntryOnChange, msg,
+                  System.currentTimeMillis(), entryId, publishCommand, update);
+        } finally {
+            if (orderedUpdate && future == null) {
+                discardIncrement(cacheKey, requestId);
             }
-            return res;
+        }
+
+        CompletionStage<V> f = future.whenComplete((res, error) -> {
+            if (orderedUpdate) {
+                if (res == null) {
+                    discardIncrement(cacheKey, requestId);
+                } else {
+                    applyReply(cacheKey, requestId, new CacheValue(key, res));
+                }
+            } else if (res != null) {
+                cachePut(cacheKey, key, res);
+            }
+            if (error instanceof RedisResponseTimeoutException) {
+                // The script may still run after the caller has timed out, even with sync disabled.
+                CacheValue current = cache.get(cacheKey);
+                if (current != null) {
+                    listener.invalidate(cacheKey, current);
+                }
+            }
         });
+        if (orderedUpdate) {
+            // Cancelling the caller's future must not cancel the reconciliation.
+            return new CompletableFutureWrapper<>(f.thenApply(result -> result));
+        }
         return new CompletableFutureWrapper<>(f);
     }
     

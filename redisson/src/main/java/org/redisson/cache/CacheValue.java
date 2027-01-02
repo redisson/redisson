@@ -29,11 +29,21 @@ public class CacheValue implements Serializable {
     
     private final Object key;
     private final Object value;
+    private final boolean fromUpdate;
     
     public CacheValue(Object key, Object value) {
+        this(key, value, false);
+    }
+
+    public CacheValue(Object key, Object value, boolean fromUpdate) {
         super();
         this.key = key;
         this.value = value;
+        this.fromUpdate = fromUpdate;
+    }
+
+    public boolean isFromUpdate() {
+        return fromUpdate;
     }
     
     public Object getKey() {

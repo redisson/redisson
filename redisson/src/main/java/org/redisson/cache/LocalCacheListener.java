@@ -31,6 +31,7 @@ import org.redisson.codec.CompositeCodec;
 import org.redisson.command.BatchService;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.misc.CompletableFutureWrapper;
+import org.redisson.misc.Hash;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,6 +39,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 
@@ -99,6 +101,41 @@ public abstract class LocalCacheListener {
         return instanceId;
     }
 
+    public void invalidate(CacheKey key, CacheValue current) {
+        if (cache.get(key) != current) {
+            return;
+        }
+        // CacheValue.equals compares only the payload. A same-value put is a new write.
+        AtomicBoolean removed = new AtomicBoolean();
+        cache.computeIfPresent(key, (k, value) -> {
+            if (value != current) {
+                return value;
+            }
+            removed.set(true);
+            return null;
+        });
+        if (removed.get()) {
+            if (options.isUseObjectAsCacheKey()) {
+                cacheKeyMap.remove(current.getKey(), key);
+            }
+            notifyInvalidate(current);
+        }
+    }
+
+    private boolean reconcileLocalWrites() {
+        return options.getSyncStrategy() == SyncStrategy.UPDATE
+                && options.getStoreMode() == LocalCachedMapOptions.StoreMode.LOCALCACHE_REDIS;
+    }
+
+    // A local put or remove may have completed before an earlier publication arrived.
+    // Evict conflicting published values rather than replaying a possibly stale write.
+    private void invalidateEarlierUpdate(CacheKey key) {
+        CacheValue current = cache.get(key);
+        if (current != null && current.isFromUpdate()) {
+            invalidate(key, current);
+        }
+    }
+
     public boolean isDisabled(Object key) {
         return disabledKeys.containsKey(key) || !cacheDisabled.isEmpty();
     }
@@ -130,7 +167,8 @@ public abstract class LocalCacheListener {
             });
         }
 
-        if (options.getReconnectionStrategy() != ReconnectionStrategy.NONE) {
+        // Even with NONE, an UPDATE writer must stop waiting for publications lost during a disconnect.
+        if (options.getReconnectionStrategy() != ReconnectionStrategy.NONE || reconcileLocalWrites()) {
             addReconnectionListener();
         }
 
@@ -269,14 +307,26 @@ public abstract class LocalCacheListener {
                     RSemaphore semaphore = getClearSemaphore(clearMsg.getRequestId());
                     semaphore.releaseIfExistsAsync(1);
                 }
+            } else if (reconcileLocalWrites()) {
+                // Publications preceding our delete may have repopulated the cache.
+                cache.forEach((key, value) -> {
+                    if (value.isFromUpdate()) {
+                        invalidate(key, value);
+                    }
+                });
             }
         }
 
         if (msg instanceof LocalCachedMapInvalidate) {
             LocalCachedMapInvalidate invalidateMsg = (LocalCachedMapInvalidate) msg;
-            if (!Arrays.equals(invalidateMsg.getExcludedId(), instanceId)) {
+            boolean own = Arrays.equals(invalidateMsg.getExcludedId(), instanceId);
+            if (!own || reconcileLocalWrites()) {
                 for (byte[] keyHash : invalidateMsg.getKeyHashes()) {
                     CacheKey key = new CacheKey(keyHash);
+                    if (own) {
+                        invalidateEarlierUpdate(key);
+                        continue;
+                    }
                     CacheValue value = cache.remove(key);
                     if (value == null) {
                         continue;
@@ -292,13 +342,20 @@ public abstract class LocalCacheListener {
         if (msg instanceof LocalCachedMapUpdate) {
             LocalCachedMapUpdate updateMsg = (LocalCachedMapUpdate) msg;
 
-            if (!Arrays.equals(updateMsg.getExcludedId(), instanceId)) {
+            boolean own = Arrays.equals(updateMsg.getExcludedId(), instanceId);
+            if (!own || reconcileLocalWrites()) {
                 for (LocalCachedMapUpdate.Entry entry : updateMsg.getEntries()) {
                     ByteBuf keyBuf = Unpooled.wrappedBuffer(entry.getKey());
                     ByteBuf valueBuf = Unpooled.wrappedBuffer(entry.getValue());
                     try {
-                        CacheValue value = updateCache(keyBuf, valueBuf);
-                        notifyUpdate(value);
+                        if (own) {
+                            invalidateEarlierUpdate(new CacheKey(Hash.hash128toArray(keyBuf)));
+                            continue;
+                        }
+                        CacheValue value = updateCache(keyBuf, valueBuf, updateMsg.getExcludedId());
+                        if (value != null) {
+                            notifyUpdate(value);
+                        }
                     } catch (IOException e) {
                         log.error("Can't decode map entry", e);
                     } finally {
@@ -314,7 +371,7 @@ public abstract class LocalCacheListener {
         }
     }
 
-    final void onSubscribe() {
+    protected void onSubscribe() {
         if (options.getReconnectionStrategy() == ReconnectionStrategy.CLEAR) {
             cache.clear();
             if (options.isUseObjectAsCacheKey()) {
@@ -384,6 +441,10 @@ public abstract class LocalCacheListener {
 
     public String getInvalidationTopicName() {
         return RedissonObject.suffixName(name, TOPIC_SUFFIX);
+    }
+
+    protected CacheValue updateCache(ByteBuf keyBuf, ByteBuf valueBuf, byte[] id) throws IOException {
+        return updateCache(keyBuf, valueBuf);
     }
 
     protected abstract CacheValue updateCache(ByteBuf keyBuf, ByteBuf valueBuf) throws IOException;
