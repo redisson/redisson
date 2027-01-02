@@ -130,6 +130,16 @@ public class CompositeIteratorTest {
     }
 
     @Test
+    public void testCopyPreservesLimitAcrossIterables() {
+        List<Iterable<Integer>> sources = Arrays.asList(Arrays.asList(1, 2), Arrays.asList(3, 4));
+        CompositeIterable<Integer> original = new CompositeIterable<>(sources, 3);
+        CompositeIterable<Integer> copy = new CompositeIterable<>(original);
+
+        assertThat(original).containsExactly(1, 2, 3);
+        assertThat(copy).containsExactly(1, 2, 3);
+    }
+
+    @Test
     public void testPartialIterationWithTwo(){
         List<Integer> list1 = new ArrayList<Integer>();
         list1.add(1);
