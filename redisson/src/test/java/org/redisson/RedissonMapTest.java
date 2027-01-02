@@ -4,6 +4,8 @@ import org.awaitility.Awaitility;
 import org.awaitility.Durations;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.AsyncIterator;
 import org.redisson.api.MapOptions;
 import org.redisson.api.MapOptions.WriteMode;
@@ -27,8 +29,10 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -87,6 +91,93 @@ public class RedissonMapTest extends BaseMapTest {
 
         map.addAndGet(1L, 10L);
         Awaitility.waitAtMost(Durations.TWO_SECONDS).until(() -> storage.get(1L).equals(10L));
+    }
+
+    private static class StoreWriter implements MapWriter<String, String> {
+
+        private final Map<String, String> store = new ConcurrentHashMap<>();
+        private final Queue<String> calls = new ConcurrentLinkedQueue<>();
+        private final AtomicInteger failedDeletes;
+
+        StoreWriter(int failedDeletes) {
+            this.failedDeletes = new AtomicInteger(failedDeletes);
+        }
+
+        @Override
+        public void write(Map<String, String> values) {
+            calls.add("write " + values);
+            store.putAll(values);
+        }
+
+        @Override
+        public void delete(Collection<String> keys) {
+            calls.add("delete " + keys);
+            if (failedDeletes.getAndDecrement() > 0) {
+                throw new IllegalStateException("Unable to delete");
+            }
+            keys.forEach(store::remove);
+        }
+
+        void assertCalls(String... expected) {
+            Awaitility.await()
+                    .during(Duration.ofMillis(500))
+                    .atMost(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertThat(calls).containsExactly(expected));
+        }
+
+    }
+
+    // the default delay of 1000 ms puts all calls of a test into one batch
+    private RMap<String, String> getWriteBehindMap(String name, StoreWriter writer, int batchSize) {
+        return redisson.getMap(name, MapOptions.<String, String>defaults()
+                .writer(writer)
+                .writeMode(WriteMode.WRITE_BEHIND)
+                .writeBehindBatchSize(batchSize));
+    }
+
+    @Test
+    public void testWriteBehindRemoveAfterPut() {
+        StoreWriter writer = new StoreWriter(0);
+        RMap<String, String> map = getWriteBehindMap("testWriteBehindRemoveAfterPut", writer, 50);
+
+        map.put("1", "11");
+        map.put("2", "22");
+        map.remove("1");
+
+        writer.assertCalls("delete [1]", "write {2=22}");
+        assertThat(writer.store).isEqualTo(Map.of("2", "22"));
+        destroy(map);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 50})
+    public void testWriteBehindPutAfterRemove(int batchSize) {
+        StoreWriter writer = new StoreWriter(0);
+        RMap<String, String> map = getWriteBehindMap("testWriteBehindPutAfterRemove" + batchSize, writer, batchSize);
+
+        map.remove("1");
+        map.put("1", "11");
+        map.put("2", "22");
+
+        // the delete is needed as well, a writer that uses INSERT can't replace a row
+        writer.assertCalls("delete [1]", "write {1=11, 2=22}");
+        assertThat(writer.store).isEqualTo(Map.of("1", "11", "2", "22"));
+        destroy(map);
+    }
+
+    @Test
+    public void testWriteBehindPutAfterFailedDelete() {
+        StoreWriter writer = new StoreWriter(1);
+        RMap<String, String> map = getWriteBehindMap("testWriteBehindPutAfterFailedDelete", writer, 2);
+
+        map.remove("1");
+        map.put("1", "11");
+        map.put("2", "22");
+
+        // another attempt to delete the key would remove the new entry
+        writer.assertCalls("delete [1]", "write {1=11, 2=22}");
+        assertThat(writer.store).isEqualTo(Map.of("1", "11", "2", "22"));
+        destroy(map);
     }
 
     @Test

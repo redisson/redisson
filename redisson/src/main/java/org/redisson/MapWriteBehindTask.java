@@ -16,6 +16,7 @@
 package org.redisson;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,7 +83,7 @@ public class MapWriteBehindTask {
         });
     }
 
-    private void flushTasks(Map<Object, Object> addedMap, List<Object> deletedKeys) {
+    private void flushDeletedKeys(List<Object> deletedKeys) {
         try {
             if (!deletedKeys.isEmpty()) {
                 if (options.getWriter() != null) {
@@ -90,11 +91,16 @@ public class MapWriteBehindTask {
                 } else {
                     options.getWriterAsync().delete(deletedKeys).toCompletableFuture().join();
                 }
-                deletedKeys.clear();
             }
         } catch (Exception exception) {
             log.error("Unable to delete keys: {}", deletedKeys, exception);
         }
+
+        deletedKeys.clear();
+    }
+
+    private void flushTasks(Map<Object, Object> addedMap, List<Object> deletedKeys) {
+        flushDeletedKeys(deletedKeys);
         try {
             if (!addedMap.isEmpty()) {
                 if (options.getWriter() != null) {
@@ -113,6 +119,7 @@ public class MapWriteBehindTask {
         if (task instanceof MapWriterTask.Remove) {
             for (Object key : task.getKeys()) {
                 try {
+                    addedMap.remove(key);
                     deletedKeys.add(key);
                     if (deletedKeys.size() == options.getWriteBehindBatchSize()) {
                         if (options.getWriter() != null) {
@@ -132,6 +139,9 @@ public class MapWriteBehindTask {
                 try {
                     addedMap.put(entry.getKey(), entry.getValue());
                     if (addedMap.size() == options.getWriteBehindBatchSize()) {
+                        if (!Collections.disjoint(addedMap.keySet(), deletedKeys)) {
+                            flushDeletedKeys(deletedKeys);
+                        }
                         if (options.getWriter() != null) {
                             options.getWriter().write(addedMap);
                         } else {
