@@ -24,9 +24,12 @@ import java.util.Map.Entry;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.netty.buffer.ByteBuf;
 import org.redisson.api.MapOptions;
 import org.redisson.api.RFuture;
 import org.redisson.api.RQueue;
+import org.redisson.client.codec.Codec;
+import org.redisson.client.handler.State;
 import org.redisson.command.CommandAsyncExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,6 +54,37 @@ public class MapWriteBehindTask {
         this.options = (MapOptions<Object, Object>) options;
         String queueName = RedissonObject.suffixName(name, "write-behind-queue");
         this.writeBehindTasks = new RedissonQueue<>(commandExecutor, queueName, null);
+        checkCodec(name);
+    }
+
+    private void checkCodec(String name) {
+        Codec codec = writeBehindTasks.getCodec();
+        Exception cause = null;
+        ByteBuf encoded = null;
+        try {
+            encoded = codec.getValueEncoder().encode(new MapWriterTask.Add("key", "value"));
+            if (codec.getValueDecoder().decode(encoded, new State()) instanceof MapWriterTask) {
+                return;
+            }
+        } catch (Exception e) {
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof ClassNotFoundException) {
+                    // It isn't the codec that fails, but its class loader. Commands decode with a copy
+                    // of the codec that uses the class loader of the current thread.
+                    return;
+                }
+            }
+            cause = e;
+        } finally {
+            if (encoded != null) {
+                encoded.release();
+            }
+        }
+
+        throw new IllegalStateException(
+                "Write-behind of '" + name + "' requires a codec in Config that can store Java objects, "
+              + "because its tasks are kept in Redis. The configured codec (" + codec.getClass().getName()
+              + ") can't store them. Define another codec in Config and pass this one to the map.", cause);
     }
 
     public void start() {

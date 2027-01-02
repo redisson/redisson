@@ -8,8 +8,17 @@ import io.netty.buffer.ByteBuf;
 import net.bytebuddy.utility.RandomString;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.redisson.api.*;
+import org.redisson.api.map.MapWriter;
+import org.redisson.client.codec.BaseCodec;
+import org.redisson.client.codec.ByteArrayCodec;
 import org.redisson.client.codec.Codec;
+import org.redisson.client.codec.LongCodec;
+import org.redisson.client.codec.StringCodec;
+import org.redisson.client.protocol.Decoder;
+import org.redisson.client.protocol.Encoder;
 import org.redisson.codec.*;
 import org.redisson.codec.protobuf.nativeData.Proto2AllTypes;
 import org.redisson.codec.protobuf.nativeData.Proto3AllTypes;
@@ -17,9 +26,14 @@ import org.redisson.codec.protobuf.protostuffData.StuffData;
 import org.redisson.config.Config;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 public class RedissonCodecTest extends RedisDockerTest {
     private Codec kryo5Codec = new Kryo5Codec();
@@ -315,6 +329,108 @@ public class RedissonCodecTest extends RedisDockerTest {
         assertThat(map2).isEqualTo(map);
         
         redisson.shutdown();
+    }
+
+    static Stream<Codec> codecsWithoutTasks() {
+        return Stream.of(
+                // a task is read as another object
+                StringCodec.INSTANCE, new LZ4CodecV2(StringCodec.INSTANCE), new TypedJsonJacksonCodec(StuffData.class),
+                // a task can't be read
+                LongCodec.INSTANCE, new TypedJsonJacksonCodec(String.class),
+                // a task can't be written
+                ByteArrayCodec.INSTANCE, new Kryo5Codec(Set.of(StuffData.class.getName()), false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("codecsWithoutTasks")
+    public void testWriteBehindIsRejected(Codec codec) {
+        Config config = createConfig();
+        config.setCodec(codec);
+        RedissonClient redisson = Redisson.create(config);
+
+        Map<String, String> store = new ConcurrentHashMap<>();
+        // the codec of the map isn't used for tasks
+        assertThatThrownBy(() -> redisson.getMap("rejected", kryo5Codec, getWriterOptions(store, MapOptions.WriteMode.WRITE_BEHIND)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(codec.getClass().getName());
+
+        // write-through has no tasks
+        RMap<String, String> map = redisson.getMap("rejected", StringCodec.INSTANCE, getWriterOptions(store, MapOptions.WriteMode.WRITE_THROUGH));
+        map.put("1", "11");
+        assertThat(store).isEqualTo(Map.of("1", "11"));
+
+        redisson.shutdown();
+        assertThat(redisson.isShutdown()).isTrue();
+    }
+
+    // Finds the classes of Redisson only with the class loader of a thread, like Kryo in an OSGi bundle of its own.
+    public static class ThreadClassLoaderCodec extends BaseCodec {
+
+        private final Codec codec = new SerializationCodec();
+        private final ClassLoader classLoader;
+
+        public ThreadClassLoaderCodec() {
+            this.classLoader = null;
+        }
+
+        public ThreadClassLoaderCodec(ClassLoader classLoader, ThreadClassLoaderCodec codec) {
+            this.classLoader = classLoader;
+        }
+
+        @Override
+        public Encoder getValueEncoder() {
+            return codec.getValueEncoder();
+        }
+
+        @Override
+        public Decoder<Object> getValueDecoder() {
+            return (buf, state) -> {
+                if (classLoader == null) {
+                    throw new IOException(new ClassNotFoundException(MapWriterTask.Add.class.getName()));
+                }
+                return codec.getValueDecoder().decode(buf, state);
+            };
+        }
+
+    }
+
+    static Stream<Codec> codecsWithTasks() {
+        return Stream.of(new Kryo5Codec(), new JsonJacksonCodec(), new ThreadClassLoaderCodec(),
+                // enough for the tasks of put()
+                new Kryo5Codec(Set.of(MapWriterTask.Add.class.getName(),
+                        "java.util.Collections$EmptyList", "java.util.Collections$SingletonMap"), false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("codecsWithTasks")
+    public void testWriteBehindWithStringCodecOfMap(Codec codec) {
+        Config config = createConfig();
+        config.setCodec(codec);
+        RedissonClient redisson = Redisson.create(config);
+
+        Map<String, String> store = new ConcurrentHashMap<>();
+        RMap<String, String> map = redisson.getMap("accepted", StringCodec.INSTANCE, getWriterOptions(store, MapOptions.WriteMode.WRITE_BEHIND));
+        map.put("1", "11");
+        map.put("2", "22");
+        await().atMost(Duration.ofSeconds(5)).until(() -> store.equals(Map.of("1", "11", "2", "22")));
+        redisson.shutdown();
+    }
+
+    private MapOptions<String, String> getWriterOptions(Map<String, String> store, MapOptions.WriteMode mode) {
+        return MapOptions.<String, String>defaults()
+                .writer(new MapWriter<String, String>() {
+                    @Override
+                    public void write(Map<String, String> values) {
+                        store.putAll(values);
+                    }
+
+                    @Override
+                    public void delete(Collection<String> keys) {
+                        keys.forEach(store::remove);
+                    }
+                })
+                .writeMode(mode)
+                .writeBehindDelay(100);
     }
 
     public void test(RedissonClient redisson) {
