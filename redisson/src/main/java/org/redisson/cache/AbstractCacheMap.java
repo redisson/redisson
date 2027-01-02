@@ -235,7 +235,10 @@ public abstract class AbstractCacheMap<K, V> implements Cache<K, V> {
                 newLeastExpireTime = Math.min(newLeastExpireTime, value.getExpireTime());
             }
         }
-        updateLeastExpireTime(newLeastExpireTime);
+        // no entries left, so the time of the next expiration is unknown
+        if (newLeastExpireTime != Long.MAX_VALUE) {
+            updateLeastExpireTime(newLeastExpireTime);
+        }
         return removed;
     }
     private void updateLeastExpireTime(long newLeastExpireTime) {

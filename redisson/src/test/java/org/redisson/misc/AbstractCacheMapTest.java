@@ -13,6 +13,7 @@ import java.lang.ref.WeakReference;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -524,6 +525,44 @@ public class AbstractCacheMapTest {
         }
 
         assertThat(map.size()).isLessThanOrEqualTo(maxSize);
+    }
+
+    // ------------------------------------------------------------------
+    // Defect 7: expired entries aren't removed anymore once the cache was empty
+    // ------------------------------------------------------------------
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void expiredEntriesAreRemovedEachTimeCacheBecomesEmpty(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(10, 100, 0);
+
+        for (int i = 0; i < 3; i++) {
+            map.put(i, i);
+            Thread.sleep(200);
+
+            assertThat(map.keySet()).isEmpty();
+            assertThat(map.size()).isZero();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("caches")
+    public void fullCacheRemovesExpiredEntryInsteadOfLiveOne(String name, CacheFactory factory) throws InterruptedException {
+        AbstractCacheMap<Integer, Integer> map = factory.create(2, 400, 0);
+        map.putAll(Collections.emptyMap());
+
+        map.put(1, 1);
+        Thread.sleep(300);
+        map.put(2, 2);
+        // the entry that expires first is also the last one to be evicted by size
+        map.get(1);
+        map.get(1);
+        Thread.sleep(200);
+        map.put(3, 3);
+
+        assertThat(map.get(1)).isNull();
+        assertThat(map.get(2)).isEqualTo(2);
+        assertThat(map.get(3)).isEqualTo(3);
     }
 
     @Test
