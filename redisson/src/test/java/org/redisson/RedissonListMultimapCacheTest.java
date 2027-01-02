@@ -1,10 +1,12 @@
 package org.redisson;
 
 import org.junit.jupiter.api.Test;
+import org.redisson.api.RListMultimapCache;
 import org.redisson.api.RMultimapCache;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.ListIterator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -13,6 +15,20 @@ public class RedissonListMultimapCacheTest extends RedissonBaseMultimapCacheTest
     @Override
     RMultimapCache<String, String> getMultimapCache(String name) {
         return redisson.getListMultimapCache(name);
+    }
+
+    @Test
+    public void testValuesIteratorAfterPrevious() {
+        RListMultimapCache<String, String> map = redisson.getListMultimapCache("test");
+        map.putAll("key", Arrays.asList("a", "b", "c"));
+        ListIterator<String> iterator = map.get("key").listIterator(2);
+        assertThat(iterator.previous()).isEqualTo("b");
+        iterator.set("x");
+        assertThat(map.getAll("key")).containsExactly("a", "x", "c");
+        iterator.remove();
+        assertThat(map.getAll("key")).containsExactly("a", "c");
+        assertThat(iterator.nextIndex()).isEqualTo(1);
+        assertThat(iterator.next()).isEqualTo("c");
     }
 
     @Test

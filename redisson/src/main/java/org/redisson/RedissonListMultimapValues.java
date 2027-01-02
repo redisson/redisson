@@ -28,6 +28,7 @@ import org.redisson.client.protocol.convertor.Convertor;
 import org.redisson.client.protocol.convertor.IntegerReplayConvertor;
 import org.redisson.command.CommandAsyncExecutor;
 import org.redisson.iterator.RedissonBaseIterator;
+import org.redisson.iterator.RedissonListIterator;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -598,98 +599,26 @@ public class RedissonListMultimapValues<V> extends RedissonExpirable implements 
     }
 
     @Override
-    public ListIterator<V> listIterator(final int ind) {
-        return new ListIterator<V>() {
-
-            private V prevCurrentValue;
-            private V nextCurrentValue;
-            private V currentValueHasRead;
-            private int currentIndex = ind - 1;
-            private boolean hasBeenModified = true;
-
+    public ListIterator<V> listIterator(int index) {
+        return new RedissonListIterator<V>(index) {
             @Override
-            public boolean hasNext() {
-                V val = RedissonListMultimapValues.this.getValue(currentIndex+1);
-                if (val != null) {
-                    nextCurrentValue = val;
-                }
-                return val != null;
+            public V getValue(int index) {
+                return RedissonListMultimapValues.this.getValue(index);
             }
 
             @Override
-            public V next() {
-                if (nextCurrentValue == null && !hasNext()) {
-                    throw new NoSuchElementException("No such element at index " + currentIndex);
-                }
-                currentIndex++;
-                currentValueHasRead = nextCurrentValue;
-                nextCurrentValue = null;
-                hasBeenModified = false;
-                return currentValueHasRead;
+            public V remove(int index) {
+                return RedissonListMultimapValues.this.remove(index);
             }
 
             @Override
-            public void remove() {
-                if (currentValueHasRead == null) {
-                    throw new IllegalStateException("Neither next nor previous have been called");
-                }
-                if (hasBeenModified) {
-                    throw new IllegalStateException("Element been already deleted");
-                }
-                RedissonListMultimapValues.this.remove(currentIndex);
-                currentIndex--;
-                hasBeenModified = true;
-                currentValueHasRead = null;
+            public void fastSet(int index, V value) {
+                RedissonListMultimapValues.this.fastSet(index, value);
             }
 
             @Override
-            public boolean hasPrevious() {
-                if (currentIndex < 0) {
-                    return false;
-                }
-                V val = RedissonListMultimapValues.this.getValue(currentIndex);
-                if (val != null) {
-                    prevCurrentValue = val;
-                }
-                return val != null;
-            }
-
-            @Override
-            public V previous() {
-                if (prevCurrentValue == null && !hasPrevious()) {
-                    throw new NoSuchElementException("No such element at index " + currentIndex);
-                }
-                currentIndex--;
-                hasBeenModified = false;
-                currentValueHasRead = prevCurrentValue;
-                prevCurrentValue = null;
-                return currentValueHasRead;
-            }
-
-            @Override
-            public int nextIndex() {
-                return currentIndex + 1;
-            }
-
-            @Override
-            public int previousIndex() {
-                return currentIndex;
-            }
-
-            @Override
-            public void set(V e) {
-                if (hasBeenModified) {
-                    throw new IllegalStateException();
-                }
-
-                RedissonListMultimapValues.this.fastSet(currentIndex, e);
-            }
-
-            @Override
-            public void add(V e) {
-                RedissonListMultimapValues.this.add(currentIndex+1, e);
-                currentIndex++;
-                hasBeenModified = true;
+            public void add(int index, V value) {
+                RedissonListMultimapValues.this.add(index, value);
             }
         };
     }

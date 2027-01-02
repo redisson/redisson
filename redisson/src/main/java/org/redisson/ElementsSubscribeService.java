@@ -81,7 +81,8 @@ public class ElementsSubscribeService {
 
         f.whenComplete((r, e) -> {
             if (e != null) {
-                if (serviceManager.isShuttingDown(e)) {
+                if (!subscribeListeners.containsKey(listenerId)
+                        || serviceManager.isShuttingDown(e)) {
                     return;
                 }
 
@@ -107,11 +108,22 @@ public class ElementsSubscribeService {
 
         f.thenCompose(consumer).whenComplete((r, ex) -> {
             if (ex != null) {
-                if (serviceManager.isShuttingDown(ex)) {
+                // unsubscribe() removes the listener and cancels the pending poll:
+                // that is a normal, caller-requested stop, not a failure to log.
+                // Skip the log only when the poll itself was cancelled; if the
+                // consumer was already processing an element and then fails after
+                // unsubscribe(), the element is gone from the queue, so the
+                // failure must still be logged (but not retried).
+                boolean registered = subscribeListeners.containsKey(listenerId);
+                if ((!registered && f.toCompletableFuture().isCancelled())
+                        || serviceManager.isShuttingDown(ex)) {
                     return;
                 }
 
                 log.error(ex.getMessage(), ex);
+                if (!registered) {
+                    return;
+                }
                 serviceManager.newTimeout(t -> {
                     resubscribe(func, consumer);
                 }, 1, TimeUnit.SECONDS);
