@@ -41,6 +41,7 @@ public class CompositeIterable<T> implements Iterable<T> {
     public CompositeIterable(CompositeIterable<T> iterable) {
         this.iterables = iterable.iterables;
         this.iterablesList = iterable.iterablesList;
+        this.limit = iterable.limit;
     }
 
     @Override
