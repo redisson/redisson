@@ -245,6 +245,27 @@ class JsonJackson3CodecTest {
             encoded.release();
         }
 
+        @Test
+        void testPrivateFieldsWithoutAccessorsSerDe() throws IOException {
+            FieldOnlyPerson original = new FieldOnlyPerson("alice", 30);
+
+            ByteBuf encoded = codec.getValueEncoder().encode(original);
+            String json = encoded.toString(StandardCharsets.UTF_8);
+            Object decoded = codec.getValueDecoder().decode(encoded, null);
+
+            // fields are serialized even without getters/setters, like in
+            // JsonJacksonCodec and Jackson3Codec, and a getter-only derived
+            // property is not written
+            assertThat(json).contains("\"name\":\"alice\"");
+            assertThat(json).contains("\"age\":30");
+            assertThat(json).doesNotContain("upperName");
+            assertThat(decoded).isInstanceOf(FieldOnlyPerson.class);
+            FieldOnlyPerson person = (FieldOnlyPerson) decoded;
+            assertThat(person.name).isEqualTo("alice");
+            assertThat(person.age).isEqualTo(30);
+            encoded.release();
+        }
+
     }
 
     @Nested
@@ -774,6 +795,22 @@ class JsonJackson3CodecTest {
         public void setName(String name) { this.name = name; }
         public TestAddress getAddress() { return address; }
         public void setAddress(TestAddress address) { this.address = address; }
+    }
+
+    public static class FieldOnlyPerson {
+        private String name;
+        private int age;
+
+        public FieldOnlyPerson() {}
+
+        public FieldOnlyPerson(String name, int age) {
+            this.name = name;
+            this.age = age;
+        }
+
+        public String getUpperName() {
+            return name == null ? null : name.toUpperCase();
+        }
     }
 
     public enum TestStatus {
